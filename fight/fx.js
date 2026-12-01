@@ -1,0 +1,868 @@
+/*
+ * fx.js — 战斗特效
+ *   RoseFX   蔷薇：弯曲的藤蔓沿路径“生长”（着色器裁切），藤上花朵与复叶瞬间绽放，
+ *            之后凋零（变褐、下垂、花瓣掉落、藤蔓碎散）或被一阵风吹散成花瓣。
+ *   SlashFX  刀光拖尾、巨大新月斩、命中闪光、地面冲击环。
+ *   ScreenFX 全屏后期：横向斩线、画面错位、色散、闪白、蔷薇色暗角。
+ * 所有藤蔓路径都带弯曲（正弦摆动 + 末端卷须），不会是直线。
+ */
+import * as THREE from 'three';
+import { createBloomGeometries, createLeafGeometries, createPetalGeometry, getMaterials, mulberry32 } from '../roses/rose-vine.js';
+
+const V3 = THREE.Vector3;
+const UP = new V3(0, 1, 0);
+const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, x) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+const rnd = mulberry32(20261201);
+const rr = (a, b) => a + (b - a) * rnd();
+const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
+const outBack = (x) => {
+  x = clamp(x, 0, 1);
+  const c1 = 1.9, c3 = c1 + 1;
+  return 1 + c3 * (x - 1) ** 3 + c1 * (x - 1) ** 2;
+};
+const outCubic = (x) => 1 - (1 - clamp(x, 0, 1)) ** 3;
+const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
+const WHITE = new THREE.Color(1, 1, 1);
+
+export const ROSE_TINTS = ['#b3102e', '#c51f40', '#8f0a24', '#a8122d', '#d24a6c', '#b81636'].map((c) => new THREE.Color(c));
+const WITHER_PETAL = new THREE.Color('#5c3826');
+const WITHER_GREEN = new THREE.Color('#6e5a32');
+const LEAF_PETAL = new THREE.Color('#3f6a2a');
+
+/* ------------------------------------------------------------------ */
+/* 实例池                                                              */
+/* ------------------------------------------------------------------ */
+class Pool {
+  constructor(scene, parts, max, shadow = true) {
+    this.max = max;
+    this.meshes = parts.map(({ geo, mat }) => {
+      const m = new THREE.InstancedMesh(geo, mat, max);
+      m.frustumCulled = false;
+      m.castShadow = shadow;
+      m.receiveShadow = true;
+      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      for (let i = 0; i < max; i++) {
+        m.setMatrixAt(i, ZERO);
+        m.setColorAt(i, WHITE);
+      }
+      m.count = 0;
+      scene.add(m);
+      return m;
+    });
+    this.free = [];
+    for (let i = max - 1; i >= 0; i--) this.free.push(i);
+    this.used = new Set();
+  }
+  alloc() {
+    if (!this.free.length) return -1;
+    const i = this.free.pop();
+    this.used.add(i);
+    return i;
+  }
+  release(i) {
+    if (i < 0 || !this.used.has(i)) return;
+    this.used.delete(i);
+    for (const m of this.meshes) m.setMatrixAt(i, ZERO);
+    this.free.push(i);
+  }
+  set(i, mat, c0, c1) {
+    const [a, b] = this.meshes;
+    a.setMatrixAt(i, mat);
+    if (c0) a.setColorAt(i, c0);
+    if (b) {
+      b.setMatrixAt(i, mat);
+      if (c1) b.setColorAt(i, c1);
+    }
+  }
+  flush() {
+    let hi = -1;
+    for (const i of this.used) if (i > hi) hi = i;
+    for (const m of this.meshes) {
+      m.count = hi + 1;
+      m.instanceMatrix.needsUpdate = true;
+      if (m.instanceColor) m.instanceColor.needsUpdate = true;
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 藤蔓：几何 + 生长 / 凋零 / 溶解着色器                                  */
+/* ------------------------------------------------------------------ */
+const NOISE_GLSL = `
+float h31(vec3 p){ p = fract(p * 0.3183099 + vec3(0.11, 0.17, 0.13)); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float vn(vec3 x){ vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(h31(i), h31(i + vec3(1,0,0)), f.x), mix(h31(i + vec3(0,1,0)), h31(i + vec3(1,1,0)), f.x), f.y),
+             mix(mix(h31(i + vec3(0,0,1)), h31(i + vec3(1,0,1)), f.x), mix(h31(i + vec3(0,1,1)), h31(i + vec3(1,1,1)), f.x), f.y), f.z); }`;
+
+function vineMaterials() {
+  const u = { uGrow: { value: 0 }, uTaper: { value: 0.05 }, uWither: { value: 0 }, uDissolve: { value: 0 }, uWitherCol: { value: new THREE.Color('#4d3321') } };
+  const growVS = (vs) =>
+    vs
+      .replace('#include <common>', '#include <common>\nattribute float aT; attribute vec3 aSpine; uniform float uGrow, uTaper; varying vec3 vWP;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nfloat gk = clamp((uGrow - aT) / uTaper, 0.0, 1.0);\ntransformed = mix(aSpine, transformed, gk);\nvWP = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.46, metalness: 0 });
+  m.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, u);
+    sh.vertexShader = growVS(sh.vertexShader);
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>\nuniform float uWither, uDissolve; uniform vec3 uWitherCol; varying vec3 vWP;\n${NOISE_GLSL}`)
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+float wl = dot(diffuseColor.rgb, vec3(0.3, 0.5, 0.2));
+diffuseColor.rgb = mix(diffuseColor.rgb, uWitherCol * (0.55 + 1.2 * wl), uWither);
+float dn = vn(vWP * 6.0) * 0.6 + vn(vWP * 21.0) * 0.4;
+float th = uDissolve * 1.1 - 0.05;
+if (dn < th) discard;
+diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.09, 0.035, 0.02), (1.0 - smoothstep(0.0, 0.07, dn - th)) * step(0.001, uDissolve));`
+      );
+  };
+  m.customProgramCacheKey = () => 'vine-grow';
+  const d = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  d.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, u);
+    sh.vertexShader = growVS(sh.vertexShader);
+  };
+  d.customProgramCacheKey = () => 'vine-grow-depth';
+  return { mat: m, depth: d, u };
+}
+
+function frames(pts) {
+  const n = pts.length, T = [], N = [], B = [];
+  for (let k = 0; k < n; k++) T.push(new V3().subVectors(pts[Math.min(n - 1, k + 1)], pts[Math.max(0, k - 1)]).normalize());
+  let n0 = new V3(0, 1, 0).addScaledVector(T[0], -T[0].y);
+  if (n0.lengthSq() < 1e-4) n0.set(1, 0, 0).addScaledVector(T[0], -T[0].x);
+  N.push(n0.normalize());
+  B.push(new V3().crossVectors(T[0], N[0]));
+  const ax = new V3();
+  for (let k = 1; k < n; k++) {
+    const nk = N[k - 1].clone();
+    ax.crossVectors(T[k - 1], T[k]);
+    const s = ax.length();
+    if (s > 1e-6) nk.applyAxisAngle(ax.divideScalar(s), Math.atan2(s, T[k - 1].dot(T[k])));
+    nk.addScaledVector(T[k], -nk.dot(T[k])).normalize();
+    N.push(nk);
+    B.push(new V3().crossVectors(T[k], nk));
+  }
+  return { T, N, B };
+}
+
+const C_STEM = new THREE.Color('#3e5f22'), C_STEM2 = new THREE.Color('#5a6a2a'), C_TIP = new THREE.Color('#7a2c2c'), C_THORN = new THREE.Color('#7a3a2a'), C_THORN_TIP = new THREE.Color('#d8b98a');
+
+class Vine {
+  constructor(scene, pts, { r0 = 0.085, r1 = 0.022, thorns = true } = {}) {
+    this.pts = pts;
+    const n = pts.length;
+    this.s = [0];
+    for (let k = 1; k < n; k++) this.s.push(this.s[k - 1] + pts[k].distanceTo(pts[k - 1]));
+    this.L = this.s[n - 1];
+    this.fr = frames(pts);
+    this.r0 = r0;
+    this.r1 = r1;
+    const pos = [], col = [], aT = [], aS = [], idx = [];
+    const RAD = 7, c = new THREE.Color();
+    for (let k = 0; k < n; k++) {
+      const t = this.s[k] / this.L, r = this.radiusAt(t), P = pts[k], N = this.fr.N[k], B = this.fr.B[k];
+      c.copy(C_STEM).lerp(C_STEM2, 0.5 + 0.5 * Math.sin(k * 0.37)).lerp(C_TIP, smooth(0.6, 1, t) * 0.55);
+      for (let i = 0; i <= RAD; i++) {
+        const a = (i / RAD) * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
+        pos.push(P.x + (N.x * ca + B.x * sa) * r, P.y + (N.y * ca + B.y * sa) * r, P.z + (N.z * ca + B.z * sa) * r);
+        const sh = 0.85 + 0.15 * Math.max(0, N.y * ca + B.y * sa);
+        col.push(c.r * sh, c.g * sh, c.b * sh);
+        aT.push(t);
+        aS.push(P.x, P.y, P.z);
+      }
+    }
+    for (let k = 0; k < n - 1; k++)
+      for (let i = 0; i < RAD; i++) {
+        const a = k * (RAD + 1) + i, b = a + 1, cc = a + RAD + 1, d = cc + 1;
+        idx.push(a, b, cc, b, d, cc);
+      }
+    if (thorns) {
+      for (let s = rr(0.2, 0.4); s < this.L - 0.25; s += rr(0.22, 0.42)) {
+        const t = s / this.L, k = this.index(t), P = pts[k], T = this.fr.T[k];
+        const a = rr(0, Math.PI * 2), R = this.fr.N[k].clone().multiplyScalar(Math.cos(a)).addScaledVector(this.fr.B[k], Math.sin(a));
+        const r = this.radiusAt(t), base = P.clone().addScaledVector(R, r * 0.7), tip = base.clone().addScaledVector(R, r * 2.4).addScaledVector(T, -r * 1.5);
+        const s0 = pos.length / 3, side = new V3().crossVectors(T, R);
+        for (let j = 0; j < 4; j++) {
+          const q = (j / 4) * Math.PI * 2, e = Math.cos(q) * r * 0.75, f = Math.sin(q) * r * 0.42;
+          pos.push(base.x + T.x * e + side.x * f, base.y + T.y * e + side.y * f, base.z + T.z * e + side.z * f);
+          col.push(C_THORN.r, C_THORN.g, C_THORN.b);
+          aT.push(t);
+          aS.push(P.x, P.y, P.z);
+        }
+        pos.push(tip.x, tip.y, tip.z);
+        col.push(C_THORN_TIP.r, C_THORN_TIP.g, C_THORN_TIP.b);
+        aT.push(t);
+        aS.push(P.x, P.y, P.z);
+        for (let j = 0; j < 4; j++) idx.push(s0 + j, s0 + ((j + 1) % 4), s0 + 4);
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    g.setAttribute('aT', new THREE.Float32BufferAttribute(aT, 1));
+    g.setAttribute('aSpine', new THREE.Float32BufferAttribute(aS, 3));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    const { mat, depth, u } = vineMaterials();
+    u.uTaper.value = Math.min(0.12, 0.45 / this.L);
+    this.u = u;
+    this.mesh = new THREE.Mesh(g, mat);
+    this.mesh.customDepthMaterial = depth;
+    this.mesh.castShadow = true;
+    this.mesh.receiveShadow = true;
+    this.mesh.frustumCulled = false;
+    scene.add(this.mesh);
+    this.grow = 0;
+    this.atts = [];
+  }
+  radiusAt(t) {
+    return lerp(this.r0, this.r1, Math.pow(t, 0.75));
+  }
+  index(t) {
+    const s = t * this.L;
+    let lo = 0, hi = this.s.length - 1;
+    while (hi - lo > 1) {
+      const m = (lo + hi) >> 1;
+      if (this.s[m] < s) lo = m;
+      else hi = m;
+    }
+    return hi;
+  }
+  dispose() {
+    this.mesh.parent?.remove(this.mesh);
+    this.mesh.geometry.dispose();
+    this.mesh.material.dispose();
+    this.mesh.customDepthMaterial.dispose();
+  }
+}
+
+/** 弯曲的路径：采样 Catmull-Rom，保证每段都有曲率 */
+function curvy(ctrl, step = 0.1) {
+  const curve = new THREE.CatmullRomCurve3(ctrl, false, 'centripetal');
+  const n = Math.max(8, Math.round(curve.getLength() / step));
+  return curve.getSpacedPoints(n);
+}
+
+/* ------------------------------------------------------------------ */
+/* 蔷薇特效                                                             */
+/* ------------------------------------------------------------------ */
+export class RoseFX {
+  constructor(scene) {
+    this.scene = scene;
+    const M = getMaterials('white');
+    const bloom = (o, s) => {
+      const g = createBloomGeometries({ palette: 'white', lod: true, ...o });
+      g.petal.scale(s, s, s);
+      g.green.scale(s, s, s);
+      return [{ geo: g.petal, mat: M.petal }, { geo: g.green, mat: M.green }];
+    };
+    const S = 0.095;
+    this.pools = {
+      open: new Pool(scene, bloom({ stage: 1, petals: 22, seed: 11, openCenter: 0.85 }, S), 230),
+      half: new Pool(scene, bloom({ stage: 0.56, petals: 20, seed: 23 }, S), 110),
+      bud: new Pool(scene, bloom({ stage: 0.2, petals: 14, seed: 31 }, S), 110),
+    };
+    const lg = createLeafGeometries({ size: 1, n: 5, seed: 5, lod: true });
+    lg.leaf.scale(0.075, 0.075, 0.075);
+    lg.green.scale(0.075, 0.075, 0.075);
+    this.pools.leaf = new Pool(scene, [{ geo: lg.leaf, mat: M.leaf }, { geo: lg.green, mat: M.green }], 420);
+    const pg = createPetalGeometry({ length: 3, seed: 3, palette: 'white' });
+    pg.scale(0.078, 0.078, 0.078);
+    this.petalPool = new Pool(scene, [{ geo: pg, mat: M.petal }], 1800, false);
+    this.petals = [];
+    this.flyers = [];
+    this.groups = [];
+    this.time = 0;
+    this._m = new THREE.Matrix4();
+    this._q = new THREE.Quaternion();
+    this._e = new THREE.Euler();
+    this._c = new THREE.Color();
+    this._c2 = new THREE.Color();
+  }
+
+  /* —— 花瓣粒子 —— */
+  emitPetal(pos, vel, o = {}) {
+    const i = this.petalPool.alloc();
+    if (i < 0) return;
+    this.petals.push({
+      i, pos: pos.clone(), vel: vel.clone(), rot: new V3(rr(0, 6.3), rr(0, 6.3), rr(0, 6.3)), av: new V3(rr(-7, 7), rr(-7, 7), rr(-7, 7)).multiplyScalar(o.spin ?? 1),
+      life: 0, max: o.life ?? rr(1.8, 3.2), size: (o.size ?? 1) * rr(0.7, 1.25), tint: (o.tint || pick(ROSE_TINTS)).clone(),
+      wind: o.wind ? o.wind.clone() : new V3(0.4, 0.15, 0), drag: o.drag ?? 1.6, g: o.g ?? 1.1, ground: o.ground ?? true, seed: rr(0, 100),
+    });
+  }
+
+  /* —— 在藤上放花 / 叶 —— */
+  attach(v, kind, t, toCam, o = {}) {
+    const pool = this.pools[kind], i = pool.alloc();
+    if (i < 0) return null;
+    const k = v.index(t), P = v.pts[k], T = v.fr.T[k];
+    let best = null, bd = -9;
+    for (let j = 0; j < 6; j++) {
+      const a = rr(0, Math.PI * 2);
+      const R = v.fr.N[k].clone().multiplyScalar(Math.cos(a)).addScaledVector(v.fr.B[k], Math.sin(a));
+      const sc = R.dot(toCam) * (o.camBias ?? 0.8) + R.y * 0.3 + rnd() * 0.6;
+      if (sc > bd) {
+        bd = sc;
+        best = R;
+      }
+    }
+    if (o.side) best = o.side.clone();
+    const r = v.radiusAt(t);
+    const pos = P.clone().addScaledVector(best, r * 0.6);
+    let dir, up;
+    if (kind === 'leaf') {
+      dir = best.clone().multiplyScalar(0.75).addScaledVector(T, 0.65).normalize();
+      up = toCam.clone().add(UP).normalize();
+    } else {
+      dir = best.clone().multiplyScalar(0.85).addScaledVector(T, 0.2).addScaledVector(toCam, 0.45).normalize();
+      up = new V3(rr(-1, 1), rr(-1, 1), rr(-1, 1));
+    }
+    const a = {
+      vine: v, kind, pool, i, t, pos, dir, up, size: (o.size ?? 1) * (kind === 'leaf' ? rr(0.8, 1.15) : rr(0.8, 1.2)),
+      tint: kind === 'leaf' ? WHITE.clone() : (o.tint || pick(ROSE_TINTS)).clone(), born: null, wither: null, gone: false,
+    };
+    v.atts.push(a);
+    return a;
+  }
+  drawAtt(a, now) {
+    if (a.gone) return;
+    let s = 0;
+    if (a.born !== null) s = outBack((now - a.born) / (a.kind === 'leaf' ? 0.22 : 0.26));
+    let droop = 0, wc = 0;
+    if (a.wither !== null) {
+      const w = clamp((now - a.wither) / 0.45, 0, 1);
+      wc = w;
+      droop = w * 0.8;
+      s *= 1 - 0.38 * w;
+    }
+    const dir = a.dir.clone().lerp(new V3(0, -1, 0), droop).normalize();
+    const Y = dir, Z = a.up.clone().addScaledVector(Y, -a.up.dot(Y));
+    if (Z.lengthSq() < 1e-6) Z.set(1, 0, 0);
+    Z.normalize();
+    const X = new V3().crossVectors(Y, Z);
+    this._m.makeBasis(X.multiplyScalar(s * a.size), Y.multiplyScalar(s * a.size), Z.multiplyScalar(s * a.size)).setPosition(a.pos);
+    const c0 = this._c.copy(a.tint).lerp(a.kind === 'leaf' ? WITHER_GREEN : WITHER_PETAL, wc);
+    const c1 = this._c2.copy(WHITE).lerp(WITHER_GREEN, wc);
+    a.pool.set(a.i, this._m, c0, c1);
+  }
+  release(a) {
+    if (a.gone) return;
+    a.gone = true;
+    a.pool.release(a.i);
+  }
+  burstAtt(a, now, o = {}) {
+    if (a.gone || a.born === null || now - a.born < 0.02) {
+      this.release(a);
+      return;
+    }
+    const n = a.kind === 'leaf' ? 2 : a.kind === 'bud' ? 4 : a.kind === 'half' ? 7 : 11;
+    for (let j = 0; j < n; j++) {
+      const v = new V3(rr(-1, 1), rr(-0.4, 1), rr(-1, 1)).normalize().multiplyScalar(rr(0.8, 2.6) * (o.force ?? 1));
+      if (o.out) v.addScaledVector(o.out, rr(1, 3));
+      this.emitPetal(a.pos.clone().add(new V3(rr(-0.15, 0.15), rr(-0.1, 0.15), rr(-0.15, 0.15))), v, {
+        tint: a.kind === 'leaf' ? LEAF_PETAL : o.brown ? WITHER_PETAL : a.tint, wind: o.wind, life: rr(2.2, 3.6), drag: o.drag ?? 1.1, g: o.g ?? 0.6,
+      });
+    }
+    this.release(a);
+  }
+
+  /* —— 一技能：八方蔷薇 —— */
+  burst8(center, facing, opts = {}) {
+    const now = this.time, toCam = opts.toCam || new V3(0, 0.3, 1).normalize();
+    const vines = [], start = now;
+    const base = Math.atan2(facing.x, facing.z);
+    const tgt = opts.target;
+    for (let i = 0; i < 8; i++) {
+      const th = base + (i * Math.PI) / 4 + rr(-0.12, 0.12);
+      const dir = new V3(Math.sin(th), 0, Math.cos(th)), side = new V3(dir.z, 0, -dir.x);
+      let Lm = rr(5.4, 6.8);
+      let endY = null;
+      if (i === 0 && tgt) {
+        Lm = Math.max(2.5, Math.hypot(tgt.x - center.x, tgt.z - center.z) - opts.targetR * 0.75);
+        endY = opts.targetY;
+      }
+      const A = rr(0.35, 0.75), w = rr(0.9, 1.5), ph = rr(0, 6.3), H = i === 0 ? 0.6 : rr(0.35, 1.7), sgn = rnd() < 0.5 ? -1 : 1;
+      const ctrl = [];
+      for (let s = 0; s <= Lm + 1e-6; s += 0.45) {
+        const lat = A * Math.sin(s * w + ph) * smooth(0, 1.6, s);
+        let y = 0.06 + H * Math.pow(Math.sin(Math.PI * clamp(s / Lm, 0, 1)), 1.25);
+        if (endY !== null) y = lerp(0.06 + H * Math.sin(Math.PI * clamp(s / Lm, 0, 1) * 0.6), endY, smooth(0.55, 1, s / Lm));
+        ctrl.push(center.clone().addScaledVector(dir, s).addScaledVector(side, lat).add(new V3(0, y, 0)));
+      }
+      const end = ctrl[ctrl.length - 1];
+      if (endY === null) {
+        // 末端卷须：向上、向内打一个卷
+        const r0 = rr(0.25, 0.4);
+        for (let q = 1; q <= 5; q++) {
+          const a = (q / 5) * Math.PI * 1.6;
+          ctrl.push(end.clone().addScaledVector(dir, Math.sin(a) * r0).add(new V3(0, (1 - Math.cos(a)) * r0, 0)).addScaledVector(side, sgn * q * 0.06));
+        }
+      }
+      const pts = curvy(ctrl, 0.09);
+      const v = new Vine(this.scene, pts, { r0: 0.11, r1: 0.03 });
+      v.start = start + rr(0, 0.04);
+      v.dur = rr(0.26, 0.34);
+      vines.push(v);
+      for (let s = rr(0.5, 0.8); s < v.L - 0.3; s += rr(0.55, 0.85)) this.attach(v, pick(['open', 'open', 'open', 'half', 'half', 'bud']), s / v.L, toCam);
+      for (let s = rr(0.3, 0.5); s < v.L - 0.2; s += rr(0.45, 0.7)) this.attach(v, 'leaf', s / v.L, toCam);
+      // 分枝
+      for (let b = 0; b < 2; b++) {
+        const t0 = rr(0.3, 0.62), k = v.index(t0), P = v.pts[k];
+        const bd = dir.clone().applyAxisAngle(UP, (b ? 1 : -1) * rr(0.5, 0.9));
+        const bs = new V3(bd.z, 0, -bd.x), bl = rr(1.6, 2.5), bctrl = [];
+        for (let s = 0; s <= bl + 1e-6; s += 0.35) bctrl.push(P.clone().addScaledVector(bd, s).addScaledVector(bs, 0.3 * Math.sin(s * 2.2 + b)).add(new V3(0, 0.45 * Math.sin(Math.PI * s / bl), 0)));
+        const bp = curvy(bctrl, 0.09);
+        const bv = new Vine(this.scene, bp, { r0: 0.06, r1: 0.02 });
+        bv.start = v.start + v.dur * outCubicInv(t0);
+        bv.dur = 0.2;
+        vines.push(bv);
+        for (let s = rr(0.35, 0.6); s < bv.L - 0.15; s += rr(0.5, 0.7)) this.attach(bv, pick(['open', 'half', 'bud']), s / bv.L, toCam, { size: 0.85 });
+        for (let s = 0.25; s < bv.L; s += rr(0.45, 0.65)) this.attach(bv, 'leaf', s / bv.L, toCam, { size: 0.8 });
+      }
+    }
+    const grp = { kind: 'burst', vines, start, witherAt: start + (opts.hold ?? 1.15), mode: 'grow' };
+    this.groups.push(grp);
+    return grp;
+  }
+
+  /* —— 终结技：从画面外伸进来、缠住怪物的蔷薇 —— */
+  bind(target, camera, o = {}) {
+    const now = this.time;
+    const C = target.center.clone().add(target.offset || new V3());
+    const R = target.radius, Hs = target.height;
+    const fwd = camera.getWorldDirection(new V3()), right = new V3().crossVectors(fwd, UP).normalize(), up = new V3().crossVectors(right, fwd).normalize();
+    const d = camera.position.distanceTo(C);
+    const hh = d * Math.tan((camera.fov * Math.PI) / 360), hw = hh * camera.aspect;
+    const toCam = camera.position.clone().sub(C).normalize();
+    const vines = [];
+    const N = o.count ?? 8;
+    for (let i = 0; i < N; i++) {
+      const ph = (i / N) * Math.PI * 2 + rr(-0.2, 0.2);
+      const sx = Math.cos(ph), sy = Math.sin(ph);
+      const start = C.clone().addScaledVector(right, sx * hw * rr(1.25, 1.5)).addScaledVector(up, sy * hh * rr(1.2, 1.45)).addScaledVector(fwd, rr(-2.5, 2.0));
+      start.y = Math.max(start.y, -0.6);
+      // 先弯弯曲曲地伸向怪物
+      const toC = C.clone().sub(start), dist = toC.length();
+      toC.normalize();
+      const perp = new V3().crossVectors(toC, fwd).normalize();
+      const ctrl = [start];
+      const wig = rr(0.8, 1.6) * (rnd() < 0.5 ? -1 : 1);
+      for (const f of [0.28, 0.5, 0.7]) ctrl.push(start.clone().addScaledVector(toC, dist * f).addScaledVector(perp, wig * Math.sin(f * Math.PI * 1.6)).add(new V3(0, rr(-0.3, 0.3), 0)));
+      // 再绕着怪物缠 1~1.5 圈（贴着身体轮廓）
+      const ang0 = Math.atan2(start.z - C.z, start.x - C.x);
+      const turns = rr(0.9, 1.45) * (rnd() < 0.5 ? -1 : 1);
+      const y0 = clamp(lerp(0.35, Hs * 0.62, 0.5 + 0.5 * sy) + rr(-0.25, 0.25), 0.3, Hs * 0.68);
+      const y1 = clamp(y0 + rr(-0.9, 0.9), 0.3, Hs * 0.7);
+      const steps = Math.ceil(Math.abs(turns) * 16);
+      for (let q = 0; q <= steps; q++) {
+        const f = q / steps, a = ang0 + turns * f * Math.PI * 2, y = lerp(y0, y1, f) + 0.1 * Math.sin(f * 9);
+        const body = target.radiusAt ? target.radiusAt(y, a) : R * 0.9;
+        if (body < 0.35) continue;
+        const rad = body + 0.13;
+        ctrl.push(new V3(C.x + Math.cos(a) * rad, y + (target.offset?.y || 0), C.z + Math.sin(a) * rad));
+      }
+      const pts = curvy(ctrl, 0.1);
+      const v = new Vine(this.scene, pts, { r0: 0.1, r1: 0.045 });
+      v.start = now + rr(0, 0.22);
+      v.dur = rr(0.5, 0.7);
+      vines.push(v);
+      for (let s = rr(1.0, 1.8); s < v.L - 0.2; s += rr(1.25, 1.75)) this.attach(v, pick(['open', 'open', 'half', 'bud']), s / v.L, toCam, { size: 1.1 });
+      for (let s = rr(0.6, 0.9); s < v.L - 0.2; s += rr(0.8, 1.15)) this.attach(v, 'leaf', s / v.L, toCam, { size: 1.0 });
+    }
+    const grp = { kind: 'bind', vines, start: now, mode: 'grow', center: C };
+    this.groups.push(grp);
+    return grp;
+  }
+  scatter(grp, wind) {
+    if (!grp) return;
+    grp.mode = 'scatter';
+    grp.scatterAt = this.time;
+    grp.wind = wind;
+  }
+
+  /* —— 全屏花瓣风暴（大斩时） —— */
+  storm(camera, dirScreen = -1, o = {}) {
+    const fwd = camera.getWorldDirection(new V3()), right = new V3().crossVectors(fwd, UP).normalize(), up = new V3().crossVectors(right, fwd).normalize();
+    const n = o.count ?? 520;
+    for (let j = 0; j < n; j++) {
+      const d = rr(3.6, 14);
+      const hh = d * Math.tan((camera.fov * Math.PI) / 360), hw = hh * camera.aspect;
+      const x = rr(-1.1, 1.1) * hw, y = rr(-0.25, 0.25) * hh + rr(-1, 1) * hh * 0.85 * rnd();
+      const p = camera.position.clone().addScaledVector(fwd, d).addScaledVector(right, x).addScaledVector(up, y);
+      const v = right.clone().multiplyScalar(dirScreen * rr(5, 15)).addScaledVector(up, rr(-1.5, 2.5)).addScaledVector(fwd, rr(-2, 2));
+      const wind = right.clone().multiplyScalar(dirScreen * rr(0.8, 2)).addScaledVector(up, rr(0.1, 0.6));
+      this.emitPetal(p, v, { wind, life: rr(1.6, 3.2), drag: rr(1.4, 2.6), g: 0.35, size: rr(0.8, 1.25) * clamp(d / 7, 0.6, 1.2), spin: 1.6, ground: true });
+    }
+    const nf = o.roses ?? 26;
+    for (let j = 0; j < nf; j++) {
+      const i = this.pools.open.alloc();
+      if (i < 0) break;
+      const d = rr(4.5, 12), hh = d * Math.tan((camera.fov * Math.PI) / 360), hw = hh * camera.aspect;
+      const p = camera.position.clone().addScaledVector(fwd, d).addScaledVector(right, rr(-0.4, 1.1) * hw).addScaledVector(up, rr(-0.9, 0.9) * hh);
+      this.flyers.push({
+        i, pos: p, vel: right.clone().multiplyScalar(dirScreen * rr(5, 11)).addScaledVector(up, rr(-1, 2)), rot: new V3(rr(0, 6), rr(0, 6), rr(0, 6)), av: new V3(rr(-4, 4), rr(-4, 4), rr(-4, 4)),
+        life: 0, max: rr(1.4, 2.4), size: rr(0.9, 1.6), tint: pick(ROSE_TINTS).clone(), wind: right.clone().multiplyScalar(dirScreen * 1.2),
+      });
+    }
+  }
+
+  /* —— 刀身周围的蔷薇花瓣（蔷薇刃状态） —— */
+  aura(base, tip, dt, rate = 30, wind = new V3(0, 0.6, 0)) {
+    this._acc = (this._acc || 0) + dt * rate;
+    while (this._acc > 1) {
+      this._acc -= 1;
+      const p = base.clone().lerp(tip, rnd());
+      this.emitPetal(p, new V3(rr(-0.6, 0.6), rr(0.2, 1.0), rr(-0.6, 0.6)), { wind, life: rr(0.7, 1.3), size: 0.65, drag: 2, g: 0.2, ground: false });
+    }
+  }
+
+  update(dt) {
+    this.time += dt;
+    const now = this.time;
+    // 藤蔓组
+    for (const grp of this.groups) {
+      for (const v of grp.vines) {
+        const g = clamp((now - v.start) / v.dur, 0, 1);
+        const grow = outCubic(g);
+        v.grow = grow;
+        v.u.uGrow.value = grow * (1 + v.u.uTaper.value);
+        for (const a of v.atts) if (a.born === null && grow >= a.t) a.born = now;
+      }
+      if (grp.kind === 'burst' && grp.mode === 'grow' && now >= grp.witherAt) {
+        grp.mode = 'wither';
+        for (const v of grp.vines) {
+          v.witherStart = now + rr(0, 0.25);
+          for (const a of v.atts) a.wither = v.witherStart + a.t * 0.35 + rr(0, 0.1);
+        }
+      }
+      if (grp.mode === 'wither') {
+        let alive = false;
+        for (const v of grp.vines) {
+          const w = clamp((now - v.witherStart) / 0.6, 0, 1);
+          v.u.uWither.value = w;
+          v.u.uDissolve.value = clamp((now - v.witherStart - 0.55) / 0.75, 0, 1);
+          for (const a of v.atts) {
+            if (a.gone) continue;
+            if (a.wither !== null && now > a.wither + 0.5) this.burstAtt(a, now, { brown: a.kind !== 'leaf', force: 0.35, g: 1.4, drag: 2.2, wind: new V3(0.2, -0.1, 0.1) });
+          }
+          if (v.u.uDissolve.value < 1) alive = true;
+        }
+        if (!alive) grp.done = true;
+      }
+      if (grp.mode === 'scatter') {
+        const t = now - grp.scatterAt;
+        let alive = false;
+        for (const v of grp.vines) {
+          v.u.uDissolve.value = clamp(t / 0.7, 0, 1);
+          v.u.uWither.value = clamp(t / 0.7, 0, 1) * 0.4;
+          for (const a of v.atts) if (!a.gone && t > a.t * 0.25) this.burstAtt(a, now, { out: a.pos.clone().sub(grp.center).setY(0.4).normalize(), wind: grp.wind, force: 1.2, g: 0.25, drag: 0.9 });
+          if (!v.emitted) {
+            v.emitted = true;
+            for (let s = 0.2; s < v.L; s += 0.45) {
+              const p = v.pts[v.index(s / v.L)];
+              this.emitPetal(p, new V3(rr(-1, 1), rr(0, 1.5), rr(-1, 1)), { wind: grp.wind, life: rr(1.6, 3), g: 0.25, drag: 1 });
+            }
+          }
+          if (v.u.uDissolve.value < 1) alive = true;
+        }
+        if (!alive) grp.done = true;
+      }
+      for (const v of grp.vines) for (const a of v.atts) this.drawAtt(a, now);
+    }
+    for (const grp of this.groups.filter((g) => g.done)) {
+      for (const v of grp.vines) {
+        for (const a of v.atts) this.release(a);
+        v.dispose();
+      }
+    }
+    this.groups = this.groups.filter((g) => !g.done);
+
+    // 花瓣
+    const m = this._m, q = this._q, e = this._e, sc = new V3();
+    for (const p of this.petals) {
+      p.life += dt;
+      const wob = Math.sin(now * 3.1 + p.seed) * 0.6;
+      const k = 1 - Math.exp(-p.drag * dt);
+      p.vel.x += (p.wind.x + wob - p.vel.x) * k;
+      p.vel.z += (p.wind.z + Math.cos(now * 2.3 + p.seed) * 0.5 - p.vel.z) * k;
+      p.vel.y += (p.wind.y - p.vel.y) * k * 0.6 - p.g * dt;
+      p.pos.addScaledVector(p.vel, dt);
+      let rest = false;
+      if (p.ground && p.pos.y < 0.03) {
+        p.pos.y = 0.03;
+        p.vel.multiplyScalar(0.3);
+        p.av.multiplyScalar(0.8);
+        p.rot.x = lerp(p.rot.x, Math.PI / 2, 0.2);
+        rest = true;
+      }
+      if (!rest) p.rot.addScaledVector(p.av, dt);
+      const f = smooth(0, 0.08, p.life) * (1 - smooth(p.max * 0.7, p.max, p.life));
+      q.setFromEuler(e.set(p.rot.x, p.rot.y, p.rot.z));
+      m.compose(p.pos, q, sc.setScalar(p.size * f));
+      this.petalPool.set(p.i, m, p.tint);
+      if (p.life >= p.max) this.petalPool.release(p.i);
+    }
+    this.petals = this.petals.filter((p) => p.life < p.max);
+    // 飞舞的整朵蔷薇
+    for (const fl of this.flyers) {
+      fl.life += dt;
+      const k = 1 - Math.exp(-1.3 * dt);
+      fl.vel.lerp(fl.wind, k);
+      fl.vel.y -= 0.6 * dt;
+      fl.pos.addScaledVector(fl.vel, dt);
+      fl.rot.addScaledVector(fl.av, dt);
+      const f = outBack(fl.life / 0.25) * (1 - smooth(fl.max * 0.6, fl.max, fl.life));
+      q.setFromEuler(e.set(fl.rot.x, fl.rot.y, fl.rot.z));
+      m.compose(fl.pos, q, sc.setScalar(fl.size * f));
+      this.pools.open.set(fl.i, m, fl.tint, WHITE);
+      if (fl.life >= fl.max) {
+        for (let j = 0; j < 6; j++) this.emitPetal(fl.pos, fl.vel.clone().multiplyScalar(0.4).add(new V3(rr(-1, 1), rr(-1, 1), rr(-1, 1))), { tint: fl.tint, wind: fl.wind.clone().multiplyScalar(0.6), life: rr(1, 2) });
+        this.pools.open.release(fl.i);
+      }
+    }
+    this.flyers = this.flyers.filter((f) => f.life < f.max);
+    for (const p of Object.values(this.pools)) p.flush();
+    this.petalPool.flush();
+  }
+}
+function outCubicInv(y) {
+  return 1 - Math.cbrt(1 - clamp(y, 0, 1));
+}
+
+/* ------------------------------------------------------------------ */
+/* 刀光                                                                 */
+/* ------------------------------------------------------------------ */
+const TRAIL_VS = `attribute float aAge; attribute float aSide; varying float vAge; varying float vSide;
+void main(){ vAge = aAge; vSide = aSide; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+const TRAIL_FS = `uniform vec3 uCore, uEdge; uniform float uInt; varying float vAge; varying float vSide;
+void main(){
+  float a = pow(clamp(1.0 - vAge, 0.0, 1.0), 1.6);
+  float s = clamp(vSide, 0.0, 1.0);
+  float core = pow(s, 7.0);
+  vec3 c = mix(uEdge, uCore, core) * uInt * (0.35 + 1.6 * core);
+  gl_FragColor = vec4(c, a * (0.08 + 0.92 * s * s));
+}`;
+
+class Trail {
+  constructor(scene, max = 90) {
+    this.max = max;
+    this.samples = [];
+    const g = new THREE.BufferGeometry();
+    this.pos = new Float32Array(max * 2 * 3);
+    this.age = new Float32Array(max * 2);
+    this.side = new Float32Array(max * 2);
+    for (let i = 0; i < max; i++) {
+      this.side[i * 2] = 0;
+      this.side[i * 2 + 1] = 1;
+    }
+    g.setAttribute('position', new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage));
+    g.setAttribute('aAge', new THREE.BufferAttribute(this.age, 1).setUsage(THREE.DynamicDrawUsage));
+    g.setAttribute('aSide', new THREE.BufferAttribute(this.side, 1));
+    g.setIndex(new THREE.BufferAttribute(new Uint16Array(max * 6), 1).setUsage(THREE.DynamicDrawUsage));
+    this.geo = g;
+    this.mat = new THREE.ShaderMaterial({
+      uniforms: { uCore: { value: new THREE.Color(1, 1, 1) }, uEdge: { value: new THREE.Color(0.6, 0.7, 1) }, uInt: { value: 2.2 } },
+      vertexShader: TRAIL_VS, fragmentShader: TRAIL_FS, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    });
+    this.mesh = new THREE.Mesh(g, this.mat);
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 5;
+    scene.add(this.mesh);
+    this.life = 0.2;
+    this.brk = true;
+  }
+  style(core, edge, intensity, life) {
+    this.mat.uniforms.uCore.value.set(core);
+    this.mat.uniforms.uEdge.value.set(edge);
+    this.mat.uniforms.uInt.value = intensity;
+    this.life = life;
+  }
+  push(base, tip, time) {
+    this.samples.push({ b: base.clone(), t: tip.clone().addScaledVector(tip.clone().sub(base), 0.04), time, brk: this.brk });
+    this.brk = false;
+    if (this.samples.length > this.max) this.samples.shift();
+  }
+  cut() {
+    this.brk = true;
+  }
+  update(now) {
+    this.samples = this.samples.filter((s) => now - s.time < this.life);
+    const S = this.samples, idx = this.geo.index.array;
+    let n = 0;
+    for (let i = 0; i < S.length; i++) {
+      const s = S[i], ag = clamp((now - s.time) / this.life, 0, 1);
+      this.pos.set([s.b.x, s.b.y, s.b.z, s.t.x, s.t.y, s.t.z], i * 6);
+      this.age[i * 2] = ag;
+      this.age[i * 2 + 1] = ag;
+      if (i > 0 && !s.brk) {
+        const a = (i - 1) * 2;
+        idx.set([a, a + 1, a + 2, a + 1, a + 3, a + 2], n);
+        n += 6;
+      }
+    }
+    this.geo.setDrawRange(0, n);
+    this.geo.attributes.position.needsUpdate = true;
+    this.geo.attributes.aAge.needsUpdate = true;
+    this.geo.index.needsUpdate = true;
+  }
+}
+
+const ARC_FS = `uniform vec3 uCore, uEdge; uniform float uHead, uFade, uInt; varying float vU; varying float vV;
+void main(){
+  if (vU > uHead) discard;
+  float tail = smoothstep(uHead - 1.05, uHead, vU);
+  float edge = pow(clamp(vV, 0.0, 1.0), 2.5);
+  vec3 c = mix(uEdge, uCore, pow(edge, 3.0)) * uInt * (0.4 + 2.2 * edge);
+  float a = tail * (1.0 - uFade) * smoothstep(0.0, 0.06, vU) * (0.15 + 0.85 * edge);
+  gl_FragColor = vec4(c, a);
+}`;
+const ARC_VS = `attribute float aU; attribute float aV; varying float vU; varying float vV;
+void main(){ vU = aU; vV = aV; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+
+export class SlashFX {
+  constructor(scene) {
+    this.scene = scene;
+    this.trail = new Trail(scene);
+    this.arcs = [];
+    this.flashes = [];
+    this.rings = [];
+    this.time = 0;
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const g = c.getContext('2d');
+    const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+    gr.addColorStop(0, 'rgba(255,255,255,1)');
+    gr.addColorStop(0.25, 'rgba(255,220,230,0.65)');
+    gr.addColorStop(1, 'rgba(255,120,160,0)');
+    g.fillStyle = gr;
+    g.fillRect(0, 0, 128, 128);
+    this.flareTex = new THREE.CanvasTexture(c);
+  }
+  /** 新月形斩击：center 圆心，U 起始方向，V 前进方向（与 U 垂直），span 弧度 */
+  arc({ center, U, V, radius, span, width, dur = 0.42, sweep = 0.11, core = '#ffffff', edge = '#ff3a6a', intensity = 3 }) {
+    const M = 80, pos = [], au = [], av = [], idx = [];
+    for (let i = 0; i <= M; i++) {
+      const u = i / M, th = u * span, d = U.clone().multiplyScalar(Math.cos(th)).addScaledVector(V, Math.sin(th));
+      const w = width * Math.pow(Math.sin(Math.PI * clamp(u * 0.92 + 0.08, 0, 1)), 0.6);
+      const a = center.clone().addScaledVector(d, radius - w), b = center.clone().addScaledVector(d, radius + w * 0.12);
+      pos.push(a.x, a.y, a.z, b.x, b.y, b.z);
+      au.push(u, u);
+      av.push(0, 1);
+      if (i < M) idx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('aU', new THREE.Float32BufferAttribute(au, 1));
+    g.setAttribute('aV', new THREE.Float32BufferAttribute(av, 1));
+    g.setIndex(idx);
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { uCore: { value: new THREE.Color(core) }, uEdge: { value: new THREE.Color(edge) }, uHead: { value: 0 }, uFade: { value: 0 }, uInt: { value: intensity } },
+      vertexShader: ARC_VS, fragmentShader: ARC_FS, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    });
+    const mesh = new THREE.Mesh(g, mat);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 6;
+    this.scene.add(mesh);
+    this.arcs.push({ mesh, mat, t0: this.time, dur, sweep });
+  }
+  flash(pos, size = 2, color = '#ffd6e2', life = 0.18) {
+    const m = new THREE.SpriteMaterial({ map: this.flareTex, color: new THREE.Color(color).multiplyScalar(3), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true });
+    const s = new THREE.Sprite(m);
+    s.position.copy(pos);
+    s.renderOrder = 7;
+    this.scene.add(s);
+    this.flashes.push({ s, t0: this.time, life, size });
+  }
+  ring(pos, radius = 4, color = '#ff6f94', life = 0.45) {
+    const g = new THREE.RingGeometry(0.85, 1, 64);
+    g.rotateX(-Math.PI / 2);
+    const m = new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(2.5), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+    const mesh = new THREE.Mesh(g, m);
+    mesh.position.copy(pos).setY(0.04);
+    this.scene.add(mesh);
+    this.rings.push({ mesh, t0: this.time, life, radius });
+  }
+  update(dt) {
+    this.time += dt;
+    const now = this.time;
+    this.trail.update(now);
+    for (const a of this.arcs) {
+      const t = now - a.t0;
+      a.mat.uniforms.uHead.value = clamp(t / a.sweep, 0, 1) * 1.08;
+      a.mat.uniforms.uFade.value = clamp((t - a.sweep) / (a.dur - a.sweep), 0, 1);
+      if (t > a.dur) {
+        this.scene.remove(a.mesh);
+        a.mesh.geometry.dispose();
+        a.mat.dispose();
+        a.done = true;
+      }
+    }
+    this.arcs = this.arcs.filter((a) => !a.done);
+    for (const f of this.flashes) {
+      const t = (now - f.t0) / f.life;
+      f.s.scale.setScalar(f.size * (0.4 + 1.2 * outCubic(t)));
+      f.s.material.opacity = 1 - clamp(t, 0, 1);
+      if (t >= 1) {
+        this.scene.remove(f.s);
+        f.s.material.dispose();
+        f.done = true;
+      }
+    }
+    this.flashes = this.flashes.filter((f) => !f.done);
+    for (const r of this.rings) {
+      const t = (now - r.t0) / r.life;
+      r.mesh.scale.setScalar(0.3 + r.radius * outCubic(t));
+      r.mesh.material.opacity = 1 - clamp(t, 0, 1);
+      if (t >= 1) {
+        this.scene.remove(r.mesh);
+        r.mesh.geometry.dispose();
+        r.mesh.material.dispose();
+        r.done = true;
+      }
+    }
+    this.rings = this.rings.filter((r) => !r.done);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 全屏后期                                                             */
+/* ------------------------------------------------------------------ */
+export const ScreenShader = {
+  uniforms: {
+    tDiffuse: { value: null }, uAspect: { value: 1 }, uLine: { value: 0 }, uLineW: { value: 0 }, uLineY: { value: 0.5 }, uAngle: { value: 0 }, uReveal: { value: 1 },
+    uSplit: { value: 0 }, uFlash: { value: 0 }, uAberr: { value: 0 }, uTint: { value: 0 }, uDark: { value: 0 }, uTime: { value: 0 },
+  },
+  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: `uniform sampler2D tDiffuse; uniform float uAspect, uLine, uLineW, uLineY, uAngle, uReveal, uSplit, uFlash, uAberr, uTint, uDark, uTime; varying vec2 vUv;
+void main(){
+  vec2 uv = vUv;
+  vec2 p = vec2((uv.x - 0.5) * uAspect, uv.y - uLineY);
+  vec2 n = vec2(-sin(uAngle), cos(uAngle));
+  vec2 td = vec2(cos(uAngle), sin(uAngle));
+  float d = dot(p, n);
+  uv += vec2(td.x / uAspect, td.y) * uSplit * sign(d);
+  uv.y += uSplit * 0.35 * sign(d);
+  vec2 c = uv - 0.5;
+  vec3 col;
+  col.r = texture2D(tDiffuse, uv + c * uAberr).r;
+  col.g = texture2D(tDiffuse, uv).g;
+  col.b = texture2D(tDiffuse, uv - c * uAberr).b;
+  col *= 1.0 - uDark * 0.5;
+  float vig = smoothstep(0.35, 1.05, length(c * vec2(uAspect, 1.0)) / max(uAspect, 1.0) * 1.6);
+  col = mix(col, col * vec3(0.55, 0.08, 0.16), vig * uTint);
+  float rv = step(1.0 - uReveal, uv.x);
+  float w = mix(0.0025, 0.03, uLineW);
+  float glow = exp(-abs(d) / w) * uLine * rv;
+  float core = exp(-abs(d) / (w * 0.12)) * uLine * rv;
+  col += vec3(1.0, 0.25, 0.42) * glow * 2.4 + vec3(1.0, 0.95, 0.97) * core * 4.0;
+  col = mix(col, vec3(1.0, 0.94, 0.96) * 1.5, clamp(uFlash, 0.0, 1.0));
+  gl_FragColor = vec4(col, 1.0);
+}`,
+};

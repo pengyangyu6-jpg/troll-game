@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>蔷薇剑士试斩</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@700;900&display=swap" rel="stylesheet">
+<style>
+/* VOICE occasion: an action-game training ground, ink and roses
+   IDEA a mobile action-RPG HUD laid over a blush-pink duelling ring
+   PICTURE the live 3D fight itself, full-bleed
+   COLOUR blush sky #f4e6e6, ink #1b1215, rose #d01f46, petal pink #ff8fab
+   TYPE Noto Serif SC 900 for names and skill glyphs, system sans for numbers
+   LAYOUT boss bar top-centre, title top-left, skill pad bottom-right, state banner bottom-centre */
+:root{color-scheme:light;--ink:#1b1215;--rose:#d01f46;--petal:#ff8fab;--panel:rgba(27,18,21,.72);--cream:#fff5f2;--bg:#f2dfdb}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.4 system-ui,-apple-system,"PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none}
+#c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+#dmg{position:fixed;inset:0;pointer-events:none;z-index:3;overflow:hidden}
+.num{position:absolute;left:0;top:0;font:italic 900 26px/1 system-ui,-apple-system,sans-serif;color:#fff;letter-spacing:-.02em;white-space:nowrap;text-shadow:0 2px 0 #1b1215,0 0 6px rgba(27,18,21,.65),2px 0 0 #1b1215,-2px 0 0 #1b1215,0 -2px 0 #1b1215;will-change:transform,opacity}
+.num.e{color:#ffd2dd;font-size:30px}
+.num.crit{font-size:52px;color:#ff3d68;text-shadow:0 3px 0 #2a0710,3px 0 0 #2a0710,-3px 0 0 #2a0710,0 -3px 0 #2a0710,0 0 18px rgba(255,80,120,.8)}
+.num.crit::after{content:" 暴击";font-size:22px;color:#fff;vertical-align:middle}
+.hud{position:fixed;z-index:4}
+.title{top:calc(env(safe-area-inset-top,0px) + 14px);left:max(16px,env(safe-area-inset-left,0px));pointer-events:none}
+.title h1{font:900 clamp(22px,2.6vw,30px)/1.05 "Noto Serif SC","Songti SC",serif;margin:0;color:var(--ink);letter-spacing:.02em}
+.title p{margin:6px 0 0;font-size:13px;color:#5b4448;max-width:30ch}
+.boss{top:calc(env(safe-area-inset-top,0px) + 16px);left:50%;transform:translateX(-50%);width:min(520px,calc(100% - 32px));pointer-events:none;text-align:center}
+.boss .name{font:900 17px/1 "Noto Serif SC","Songti SC",serif;color:var(--ink);letter-spacing:.08em}
+.boss .name small{font:600 12px system-ui;letter-spacing:.04em;color:#6e5458;margin-left:8px}
+.bar{margin-top:8px;height:12px;border-radius:7px;background:rgba(27,18,21,.75);padding:2px;box-shadow:0 0 0 1px rgba(255,255,255,.5)}
+#hpFill{height:100%;border-radius:5px;background:linear-gradient(90deg,#ff7d9c,#d01f46);transition:width .25s ease-out}
+#hpText{margin-top:4px;font:700 12px/1 system-ui;color:#4d3439;font-variant-numeric:tabular-nums}
+.pad{right:max(16px,env(safe-area-inset-right,0px));bottom:calc(env(safe-area-inset-bottom,0px) + 16px);width:228px;height:200px}
+.btn{position:absolute;border:0;border-radius:50%;cursor:pointer;color:var(--cream);background:var(--panel);display:grid;place-items:center;font:900 22px/1 "Noto Serif SC","Songti SC",serif;box-shadow:inset 0 0 0 2px rgba(255,255,255,.28);touch-action:none;--cd:0;overflow:hidden;transition:transform .08s}
+.btn:active{transform:scale(.93)}
+.btn:focus-visible{outline:3px solid var(--rose);outline-offset:3px}
+.btn::before{content:"";position:absolute;inset:0;border-radius:50%;background:conic-gradient(rgba(0,0,0,.62) calc(var(--cd)*360deg),transparent 0);pointer-events:none}
+.btn .k{position:absolute;bottom:9px;font:700 11px/1 system-ui;opacity:.75;letter-spacing:.05em}
+.btn .cd{position:absolute;font:800 18px/1 system-ui;color:#fff;font-variant-numeric:tabular-nums}
+#btnA{width:112px;height:112px;right:0;bottom:0;font-size:30px}
+#btnA.rose{background:radial-gradient(circle at 50% 40%,#e2365c,#7d0e26);box-shadow:inset 0 0 0 2px rgba(255,200,215,.6),0 0 24px rgba(255,60,110,.55)}
+#btnE{width:74px;height:74px;right:124px;bottom:6px}
+#btnE.on{background:radial-gradient(circle at 50% 40%,#e2365c,#7d0e26);box-shadow:inset 0 0 0 2px rgba(255,210,222,.8),0 0 22px rgba(255,60,110,.7)}
+#btn1{width:74px;height:74px;right:20px;bottom:124px}
+.btn .lab{font-size:13px;font-family:system-ui;font-weight:700;position:absolute;top:12px;opacity:.85;letter-spacing:.04em}
+.btn .big{margin-top:4px}
+.btn.deny{animation:deny .3s}
+@keyframes deny{25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}
+#banner{left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 22px);transform:translateX(-50%);background:var(--panel);color:var(--cream);border-radius:12px;padding:10px 16px 9px;min-width:250px;text-align:center;box-shadow:inset 0 0 0 1px rgba(255,150,180,.45)}
+#bannerText{font:900 15px/1.2 "Noto Serif SC","Songti SC",serif;letter-spacing:.06em}
+#banner .track{margin-top:7px;height:4px;border-radius:2px;background:rgba(255,255,255,.18)}
+#bannerBar{height:100%;border-radius:2px;background:linear-gradient(90deg,#ff8fab,#ff2d5f)}
+#combo{right:max(24px,env(safe-area-inset-right,0px));top:38%;text-align:right;pointer-events:none;color:var(--ink)}
+#comboN{font:italic 900 48px/1 system-ui;color:var(--rose);text-shadow:0 2px 0 #fff}
+#combo span{display:block;font:900 14px/1 "Noto Serif SC",serif;letter-spacing:.2em}
+#toast{left:50%;top:22%;transform:translateX(-50%);background:var(--panel);color:#fff;padding:8px 14px;border-radius:999px;font-size:14px}
+#loading{position:fixed;inset:0;z-index:9;display:grid;place-items:center;background:var(--bg);font:900 20px "Noto Serif SC",serif;color:var(--ink)}
+@media (max-width:640px){
+  .title p{display:none}
+  .boss{top:calc(env(safe-area-inset-top,0px) + 56px)}
+  .pad{transform:scale(.86);transform-origin:right bottom}
+  #banner{left:16px;transform:none;bottom:calc(env(safe-area-inset-bottom,0px) + 200px);min-width:0;max-width:calc(100% - 32px)}
+  #combo{top:30%}
+}
+@media (prefers-reduced-motion:reduce){.btn,.btn.deny{animation:none;transition:none}}
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<canvas id="c" aria-label="火柴人剑士与史莱姆的三维战斗场景"></canvas>
+<div id="dmg"></div>
+
+<header class="hud title">
+  <h1>蔷薇剑士</h1>
+  <p>J / 点击画面 普攻 · E 蔷薇刃 · 1 八方蔷薇 · 拖动转视角，双击复位</p>
+</header>
+
+<div class="hud boss" role="status" aria-live="polite">
+  <div class="name">莓莓糰子<small>Berry Mochi · 试斩用</small></div>
+  <div class="bar"><div id="hpFill" style="width:100%"></div></div>
+  <div id="hpText">600,000 / 600,000</div>
+</div>
+
+<div class="hud" id="combo" hidden><div id="comboN">0</div><span>连击</span></div>
+<div class="hud" id="toast" hidden></div>
+
+<div class="hud" id="banner" hidden>
+  <div id="bannerText">蔷薇刃</div>
+  <div class="track"><div id="bannerBar"></div></div>
+</div>
+
+<div class="hud pad" role="group" aria-label="技能">
+  <button class="btn" id="btn1" aria-label="一技能 八方蔷薇"><span class="lab">一技能</span><span class="big">蔷</span><span class="cd" id="cd1"></span><span class="k">1</span></button>
+  <button class="btn" id="btnE" aria-label="E 技能 蔷薇刃"><span class="lab">E</span><span class="big">刃</span><span class="cd" id="cdE"></span><span class="k">E</span></button>
+  <button class="btn" id="btnA" aria-label="普攻"><span class="big">斩</span><span class="k">普攻 · J</span></button>
+</div>
+
+<div id="loading">莓莓糰子入场中…</div>
+
+<script type="module" src="./game.js"></script>
+</body>
+</html>

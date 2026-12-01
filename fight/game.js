@@ -1,0 +1,711 @@
+/*
+ * game.js — 蔷薇剑士 vs 莓莓糰子
+ *   J / 鼠标左键 / 普攻按钮：普攻（三连）
+ *   E：蔷薇刃 —— 之后的普攻变为「蔷薇连斩」两段（第二段为终结技）
+ *   1（或 Q）：一技能「八方蔷薇」
+ */
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { Stickman, ACTIONS, HOME, retreatSpec, SWORD } from './stickman.js';
+import { RoseFX, SlashFX, ScreenShader, ROSE_TINTS } from './fx.js';
+import { Slime } from './slime.js';
+import { createPetalGeometry, getMaterials, mulberry32 } from '../roses/rose-vine.js';
+import { loadMochiBuffer } from './mochi-asset.js';
+
+const V3 = THREE.Vector3;
+const $ = (s) => document.querySelector(s);
+const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, x) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+const rnd = mulberry32(77);
+const rr = (a, b) => a + (b - a) * rnd();
+
+/* ---------------- 渲染器与场景 ---------------- */
+const canvas = $('#c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.NeutralToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0xf0dcd6, 24, 70);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.45;
+
+const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 400);
+
+// 天空渐变
+{
+  const g = new THREE.SphereGeometry(200, 32, 16);
+  const m = new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false,
+    uniforms: { top: { value: new THREE.Color('#f4e6e6') }, mid: { value: new THREE.Color('#f6e2da') }, bot: { value: new THREE.Color('#efd2cc') } },
+    vertexShader: 'varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+    fragmentShader: 'uniform vec3 top, mid, bot; varying vec3 vP; void main(){ float h = vP.y; vec3 c = h > 0.0 ? mix(mid, top, pow(h, 0.6)) : mix(mid, bot, pow(-h, 0.5)); gl_FragColor = vec4(c, 1.0); }',
+  });
+  scene.add(new THREE.Mesh(g, m));
+}
+
+// 地面：浅色石板 + 淡淡的同心圆
+function groundTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 1024;
+  const g = c.getContext('2d');
+  g.fillStyle = '#ece0d8';
+  g.fillRect(0, 0, 1024, 1024);
+  const r = mulberry32(9);
+  for (let i = 0; i < 3500; i++) {
+    const v = 200 + r() * 40;
+    g.fillStyle = `rgba(${v},${v - 18},${v - 24},0.12)`;
+    const x = r() * 1024, y = r() * 1024, s = 2 + r() * 14;
+    g.fillRect(x, y, s, s * (0.4 + r()));
+  }
+  g.strokeStyle = 'rgba(150,100,100,0.16)';
+  for (const rad of [70, 140, 230, 330, 440]) {
+    g.lineWidth = rad === 230 ? 4 : 2;
+    g.beginPath();
+    g.arc(512, 512, rad, 0, Math.PI * 2);
+    g.stroke();
+  }
+  for (let a = 0; a < 16; a++) {
+    const th = (a / 16) * Math.PI * 2;
+    g.beginPath();
+    g.moveTo(512 + Math.cos(th) * 230, 512 + Math.sin(th) * 230);
+    g.lineTo(512 + Math.cos(th) * 512, 512 + Math.sin(th) * 512);
+    g.stroke();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
+}
+const ground = new THREE.Mesh(new THREE.CircleGeometry(90, 96), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82, metalness: 0 }));
+{
+  const tex = groundTexture();
+  const big = new THREE.Mesh(new THREE.CircleGeometry(14, 96), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.7, metalness: 0 }));
+  big.rotation.x = -Math.PI / 2;
+  big.position.y = 0.002;
+  big.receiveShadow = true;
+  scene.add(big);
+  ground.material.color.set('#eadbd3');
+  ground.rotation.x = -Math.PI / 2;
+  ground.receiveShadow = true;
+  scene.add(ground);
+}
+// 地上零落的花瓣（装饰）
+{
+  const pg = createPetalGeometry({ length: 3, seed: 8 });
+  pg.scale(0.075, 0.075, 0.075);
+  const n = 260, im = new THREE.InstancedMesh(pg, getMaterials('white').petal, n);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
+  for (let i = 0; i < n; i++) {
+    const a = rnd() * Math.PI * 2, d = 3 + Math.pow(rnd(), 0.7) * 16;
+    q.setFromEuler(e.set(Math.PI / 2 + rr(-0.3, 0.3), rr(0, 6.3), rr(-0.3, 0.3)));
+    m.compose(new V3(Math.cos(a) * d, 0.02, Math.sin(a) * d), q, new V3().setScalar(rr(0.7, 1.2)));
+    im.setMatrixAt(i, m);
+    im.setColorAt(i, ROSE_TINTS[i % ROSE_TINTS.length].clone().lerp(new THREE.Color('#f3c6cf'), rnd() * 0.5));
+  }
+  im.receiveShadow = true;
+  scene.add(im);
+}
+
+// 灯光
+const sun = new THREE.DirectionalLight(0xfff0e2, 2.1);
+sun.position.set(-7, 13, 9);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -11, right: 11, top: 11, bottom: -11, near: 1, far: 50 });
+sun.shadow.bias = -0.0004;
+sun.shadow.normalBias = 0.03;
+scene.add(sun);
+scene.add(new THREE.HemisphereLight(0xfdf1f0, 0xb39088, 0.6));
+const rim = new THREE.DirectionalLight(0xffc2d2, 1.8);
+rim.position.set(5, 6, -10);
+scene.add(rim);
+
+/* ---------------- 后期 ---------------- */
+const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, rt);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.75, 0.4, 2.2);
+composer.addPass(bloom);
+const screen = new ShaderPass(ScreenShader);
+composer.addPass(screen);
+composer.addPass(new OutputPass());
+const SU = screen.uniforms;
+
+/* ---------------- 角色与特效 ---------------- */
+const slime = new Slime(1.2);
+scene.add(slime.group);
+const target = new V3(0, 0, 0);
+const stick = new Stickman({ home: HOME, target });
+scene.add(stick.group);
+const rose = new RoseFX(scene);
+const slash = new SlashFX(scene);
+
+/* ---------------- 游戏状态 ---------------- */
+const G = {
+  time: 0, real: 0, hitstop: 0, slowT: 0, slowDur: 0, slowMin: 1,
+  eActive: false, eTimer: 0, eCd: 0, s1Cd: 0, eStage: 0, eStageT: -9,
+  combo: 0, lastNormalEnd: -9, queue: null, queueT: 0, locked: false,
+  shake: 0, cine: null, timers: [], idleSince: 0, bindGrp: null, fxv: { dark: 0, tint: 0 },
+  hits: 0, comboHitsT: -9, ready: false, paused: false,
+};
+const E_DURATION = 20, E_CD = 4, S1_CD = 3;
+
+function timeScale() {
+  if (G.slowT <= 0) return 1;
+  return lerp(1, G.slowMin, smooth(0, 0.25, G.slowT / G.slowDur));
+}
+function slowmo(min, dur) {
+  G.slowMin = min;
+  G.slowDur = dur;
+  G.slowT = dur;
+}
+const after = (sec, fn) => G.timers.push({ t: G.time + sec, fn });
+
+/* ---------------- 动作调度 ---------------- */
+function play(name, spec = ACTIONS[name]) {
+  stick.play(spec);
+  stick.current = name;
+  slash.trail.cut();
+  const eMode = G.eActive || name === 'ea1' || name === 'ea2';
+  if (eMode) slash.trail.style('#fff3f6', '#ff2d5f', 2.6, 0.22);
+  else slash.trail.style('#ffffff', '#b9c8ff', 2.7, 0.18);
+}
+function canAct() {
+  return G.ready && !G.locked;
+}
+function press(kind) {
+  if (!canAct()) return;
+  const busy = stick.busy;
+  if (kind === 'attack') {
+    if (busy || stick.stance === 'sheathed') return queue('attack');
+    startAttack();
+  } else if (kind === 'e') {
+    if (G.eActive || G.eCd > 0) return pulse('#btnE');
+    if (busy) return queue('e');
+    play('ecast');
+  } else if (kind === 's1') {
+    if (G.s1Cd > 0) return pulse('#btn1');
+    if (busy || stick.stance === 'sheathed') return queue('s1');
+    startS1();
+  }
+}
+function queue(k) {
+  G.queue = k;
+  G.queueT = G.real;
+}
+function startAttack() {
+  if (G.eActive) {
+    if (G.eStage === 1 && G.time - G.eStageT < 2.4) {
+      G.eStage = 2;
+      G.locked = true;
+      play('ea2');
+    } else {
+      G.eStage = 1;
+      G.eStageT = G.time + 9;
+      play('ea1');
+    }
+    return;
+  }
+  const chained = stick.busy || G.time - G.lastNormalEnd < 0.55;
+  if (!chained || G.combo > 2) G.combo = 0;
+  play(['n1', 'n2', 'n3'][G.combo]);
+  G.combo++;
+}
+function startS1() {
+  G.s1Cd = S1_CD;
+  play('skill1');
+}
+function runQueue() {
+  const k = G.queue;
+  G.queue = null;
+  if (k === 'attack') startAttack();
+  else if (k === 'e') {
+    if (!G.eActive && G.eCd <= 0) play('ecast');
+  } else if (k === 's1') {
+    if (G.s1Cd <= 0) startS1();
+  }
+}
+function pulse(sel) {
+  const el = $(sel);
+  el.classList.remove('deny');
+  void el.offsetWidth;
+  el.classList.add('deny');
+}
+
+/* ---------------- 事件 ---------------- */
+const tmpJ = () => stick.J;
+function faceDir() {
+  return new V3(-Math.sin(stick.pose.yaw), 0, -Math.cos(stick.pose.yaw));
+}
+function rightDir() {
+  const f = faceDir();
+  return new V3(-f.z, 0, f.x);
+}
+function hitPoint() {
+  const c = slime.center.clone().add(slime.group.position);
+  const toS = stick.pose.root.clone().sub(c).setY(0).normalize();
+  return c.addScaledVector(toS, slime.radius * 0.75);
+}
+function dealDamage(dmg, kind, power, opts = {}) {
+  const real = Math.round(dmg * rr(0.93, 1.07));
+  const dir = slime.group.position.clone().add(slime.center).sub(stick.pose.root).setY(0).normalize();
+  const reset = slime.hit(real, power, dir, opts);
+  const p = opts.at || hitPoint();
+  showDamage(real, kind, p);
+  G.hits = G.real - G.comboHitsT < 2.2 ? G.hits + 1 : 1;
+  G.comboHitsT = G.real;
+  if (reset) {
+    after(0.5, () => slime.play('Hop'));
+    toast('莓莓糰子恢复了元气');
+  }
+}
+
+function onEvent(ev) {
+  const J = stick.J;
+  const eMode = G.eActive;
+  switch (ev.type) {
+    case 'hit': {
+      const p = hitPoint();
+      dealDamage(ev.dmg, ev.kind === 'e' ? 'e' : 'n', ev.power, { lift: ev.lift, push: ev.push, at: p.clone().add(new V3(0, 0.6, 0)) });
+      G.hitstop = ev.kind === 'e' ? 0.085 : 0.06;
+      G.shake = Math.max(G.shake, 0.12 + 0.12 * ev.power);
+      slash.flash(p, ev.kind === 'e' ? 3.2 : 2.2, ev.kind === 'e' ? '#ff9ab4' : '#e8eeff');
+      arcFor(ev.arc, ev.kind === 'e');
+      if (ev.kind === 'e' || eMode) for (let i = 0; i < 26; i++) rose.emitPetal(p, new V3(rr(-3, 3), rr(-0.5, 3.5), rr(-1, 3.5)), { life: rr(1.2, 2.4), drag: 1.4, wind: new V3(0.3, 0.1, 0.4) });
+      break;
+    }
+    case 'dash':
+      slash.ring(stick.pose.root, 2.4, '#ff8fab', 0.4);
+      for (let i = 0; i < 14; i++) rose.emitPetal(stick.pose.root.clone().add(new V3(0, 0.2, 0)), new V3(rr(-2, 2), rr(0.3, 2), rr(-2, 2)), { life: rr(1, 2) });
+      break;
+    case 'leap':
+      slash.ring(new V3(2.9, 0, 2.2), 2.2, '#ff8fab', 0.35);
+      break;
+    case 'eon': {
+      G.eActive = true;
+      G.eTimer = E_DURATION;
+      G.eStage = 0;
+      for (let i = 0; i < 70; i++) {
+        const a = (i / 70) * Math.PI * 2;
+        rose.emitPetal(J.hR.clone().addScaledVector(J.blade, rr(0.2, 1.5)), new V3(Math.cos(a) * rr(1.5, 3.5), rr(0.5, 2.5), Math.sin(a) * rr(1.5, 3.5)), { life: rr(1.2, 2.2), drag: 1.8 });
+      }
+      slash.ring(stick.pose.root, 3.4, '#ff5c86', 0.55);
+      slash.flash(J.tip.clone().lerp(J.hR, 0.4), 3, '#ff8fb0', 0.3);
+      break;
+    }
+    case 'charge':
+      G.cine = { t0: G.time, from: { pos: camera.position.clone(), look: camLook.clone(), fov: camera.fov } };
+      break;
+    case 'bigslash': {
+      const c = J.chest.clone().setY(1.55);
+      const f = faceDir(), r = rightDir();
+      slash.arc({ center: c, U: r.clone().multiplyScalar(-1).addScaledVector(f, -0.2).normalize().negate(), V: f, radius: 7.5, span: Math.PI * 1.15, width: 2.4, dur: 1.0, sweep: 0.1, core: '#ffffff', edge: '#ff1f55', intensity: 3.4 });
+      slash.arc({ center: c.clone().add(new V3(0, 0.25, 0)), U: r, V: f, radius: 5.6, span: Math.PI * 1.05, width: 1.1, dur: 0.8, sweep: 0.09, core: '#fff0f4', edge: '#ff5c86', intensity: 2.4 });
+      slash.flash(hitPoint(), 7, '#ffd0de', 0.35);
+      slash.ring(stick.pose.root, 9, '#ff5c86', 0.7);
+      dealDamage(ev.dmg, 'crit', ev.power, { at: slime.center.clone().add(new V3(0, 0.9, 0)) });
+      G.hitstop = 0.16;
+      G.shake = 0.55;
+      slowmo(0.32, 1.1);
+      Object.assign(G.fxv, { line: 1, flash: 0.9, split: 0.035, aberr: 0.03 });
+      rose.storm(camera, -1, { count: 560, roses: 28 });
+      G.bindGrp = rose.bind({ center: slime.center, offset: slime.group.position.clone(), radius: slime.radius, height: slime.height, radiusAt: (y, a) => slime.radiusAt(y, a) }, camera, { count: 8 });
+      slime.setBound(true);
+      break;
+    }
+    case 'click': {
+      Object.assign(G.fxv, { line: 0.55, flash: 0.35, split: 0.012, aberr: 0.012 });
+      const wind = rightDir().multiplyScalar(-1.6).add(new V3(0.2, 0.7, 0.4));
+      rose.scatter(G.bindGrp, wind);
+      G.bindGrp = null;
+      slime.setBound(false);
+      dealDamage(ev.dmg, 'crit', 1.3, { at: slime.center.clone().add(new V3(0.6, 1.4, 0)) });
+      G.shake = 0.3;
+      slash.flash(slime.center.clone(), 5, '#ffc2d4', 0.4);
+      rose.storm(camera, -1, { count: 160, roses: 0 });
+      G.eActive = false;
+      G.eCd = E_CD;
+      G.eStage = 0;
+      break;
+    }
+    case 'bloom8': {
+      const center = stick.pose.root.clone().addScaledVector(faceDir(), 0.65);
+      center.y = 0.02;
+      const toCam = camera.position.clone().sub(center).normalize();
+      const sc = slime.center.clone().add(slime.group.position);
+      rose.burst8(center, sc.clone().sub(center).setY(0).normalize(), { target: sc, targetR: slime.radius, targetY: 1.3, toCam, hold: 1.1 });
+      slash.ring(center, 7.5, '#ff4f7a', 0.6);
+      slash.flash(center.clone().setY(0.4), 3, '#ff9ab4', 0.25);
+      G.shake = 0.25;
+      after(0.26, () => {
+        dealDamage(9870, 'e', 0.9, { lift: 1, at: hitPoint().add(new V3(0, 0.8, 0)) });
+        slash.flash(hitPoint(), 3, '#ff9ab4');
+      });
+      break;
+    }
+    case 'end':
+      onActionEnd();
+      break;
+  }
+}
+function arcFor(kind, e) {
+  const J = stick.J, f = faceDir(), r = rightDir(), up = new V3(0, 1, 0);
+  const core = e ? '#ffffff' : '#ffffff', edge = e ? '#ff2d5f' : '#9fb4ff';
+  const c = J.chest.clone().setY(J.chest.y - 0.6);
+  const sc = slime.center.clone().add(slime.group.position);
+  switch (kind) {
+    case 'h':
+      slash.arc({ center: c, U: r, V: f, radius: 2.2, span: Math.PI, width: 0.75, core, edge });
+      break;
+    case 'up':
+      slash.arc({ center: c, U: r.clone().negate().sub(up).normalize(), V: f, radius: 2.2, span: Math.PI, width: 0.75, core, edge });
+      break;
+    case 'spin':
+      slash.arc({ center: c, U: r, V: f, radius: 2.3, span: Math.PI * 1.9, width: 0.6, sweep: 0.16, core, edge });
+      break;
+    case 'thrust':
+      slash.flash(J.tip, 2.4, e ? '#ff9ab4' : '#dfe6ff', 0.22);
+      slash.ring(sc, 3.2, e ? '#ff5c86' : '#9fb4ff', 0.4);
+      break;
+    case 'pass':
+      slash.arc({ center: sc.clone().setY(1.5), U: new V3(-1, 0, 0), V: new V3(0, 0, 1), radius: 2.15, span: Math.PI, width: 0.9, core, edge, intensity: 3.2 });
+      break;
+    case 'diag':
+      slash.arc({ center: sc.clone().add(new V3(0, 0.1, 0.9)), U: new V3(1, 1, 0).normalize(), V: new V3(0, 0, 1), radius: 2.9, span: Math.PI, width: 1.2, core, edge, intensity: 3.6 });
+      slash.ring(new V3(-2.2, 0, 2.8), 3, '#ff5c86', 0.45);
+      break;
+  }
+}
+function onActionEnd() {
+  const name = stick.current;
+  G.idleSince = G.time;
+  if (['n1', 'n2', 'n3'].includes(name)) G.lastNormalEnd = G.time;
+  if (name === 'ea1') G.eStageT = G.time;
+  if (name === 'ea2') {
+    G.locked = false;
+    after(0.55, () => {
+      if (!stick.busy && stick.stance === 'sheathed') play('redraw');
+    });
+  }
+  if (G.queue && G.real - G.queueT < 1.0) runQueue();
+  else G.queue = null;
+}
+
+/* ---------------- 镜头 ---------------- */
+const camLook = new V3(0, 1.5, 1);
+const orbit = { yaw: 0, pitch: 0, dragging: false };
+function followCam(out) {
+  const s = stick.pose.root;
+  const anchor = HOME.clone().lerp(s, 0.28);
+  const look = new V3(-0.9, 1.6, 1.8).lerp(new V3(anchor.x, 1.7, anchor.z), 0.25);
+  const base = new V3(5.0, 3.9, 14.2).sub(new V3(-0.9, 1.6, 1.8));
+  base.applyAxisAngle(new V3(0, 1, 0), orbit.yaw);
+  const ax = new V3(base.z, 0, -base.x).normalize();
+  base.applyAxisAngle(ax, -orbit.pitch);
+  base.y = Math.max(base.y, 0.6 - look.y + 0.5);
+  out.pos.copy(look).add(base).add(new V3((anchor.x - HOME.x) * 0.35, 0, (anchor.z - HOME.z) * 0.25));
+  out.look.copy(look);
+  out.fov = 40;
+  return out;
+}
+const CINE = [
+  { t: 0.45, pos: [1.7, 2.2, 10.4], look: [-0.6, 1.75, 1.7], fov: 36 },
+  { t: 0.62, pos: [1.35, 2.0, 9.1], look: [-0.5, 1.7, 1.6], fov: 33 },
+  { t: 0.7, pos: [1.35, 2.0, 9.1], look: [-0.5, 1.7, 1.6], fov: 29 },
+  { t: 1.4, pos: [1.0, 2.15, 9.6], look: [-0.5, 1.7, 1.6], fov: 37 },
+  { t: 1.8, pos: [1.0, 2.15, 9.6], look: [-0.5, 1.7, 1.6], fov: 37 },
+  { t: 2.35, pos: [3.7, 2.1, 8.2], look: [-0.9, 1.75, 2.0], fov: 34 },
+  { t: 3.3, pos: [3.3, 2.0, 7.7], look: [-0.9, 1.75, 2.0], fov: 33 },
+  { t: 3.6, pos: [3.3, 2.0, 7.7], look: [-0.9, 1.75, 2.0], fov: 33 },
+];
+function cineCam(tau, from, out) {
+  const keys = [{ t: 0, pos: from.pos.toArray(), look: from.look.toArray(), fov: from.fov }, ...CINE];
+  let i = 0;
+  while (i < keys.length - 2 && keys[i + 1].t <= tau) i++;
+  const a = keys[i], b = keys[i + 1];
+  const u = smooth(0, 1, clamp((tau - a.t) / (b.t - a.t), 0, 1));
+  out.pos.fromArray(a.pos).lerp(new V3().fromArray(b.pos), u);
+  out.look.fromArray(a.look).lerp(new V3().fromArray(b.look), u);
+  out.fov = lerp(a.fov, b.fov, u);
+  return out;
+}
+const camState = { pos: new V3(), look: new V3(), fov: 40 };
+const shotA = { pos: new V3(), look: new V3(), fov: 40 }, shotB = { pos: new V3(), look: new V3(), fov: 40 };
+let camInit = false;
+function updateCamera(rdt) {
+  followCam(shotA);
+  let want = shotA;
+  if (G.cine) {
+    const tau = G.time - G.cine.t0;
+    cineCam(tau, G.cine.from, shotB);
+    const back = smooth(3.6, 4.7, tau);
+    shotB.pos.lerp(shotA.pos, back);
+    shotB.look.lerp(shotA.look, back);
+    shotB.fov = lerp(shotB.fov, shotA.fov, back);
+    want = shotB;
+    if (tau > 4.7) G.cine = null;
+  }
+  // 竖屏 / 窄屏时把镜头拉远，保证主角和史莱姆都在画面里
+  const widen = clamp(Math.pow(1.3 / camera.aspect, 0.8), 1, 2.6);
+  if (widen > 1) want.pos.sub(want.look).multiplyScalar(widen).add(want.look);
+  if (!camInit || G.cine) {
+    camState.pos.copy(want.pos);
+    camState.look.copy(want.look);
+    camState.fov = want.fov;
+    camInit = true;
+  } else {
+    const k = 1 - Math.exp(-rdt * 5);
+    camState.pos.lerp(want.pos, k);
+    camState.look.lerp(want.look, k);
+    camState.fov = lerp(camState.fov, want.fov, k);
+  }
+  camLook.copy(camState.look);
+  const sh = G.shake * G.shake;
+  camera.position.copy(camState.pos).add(new V3(rr(-1, 1), rr(-1, 1), rr(-1, 1)).multiplyScalar(sh * 0.9));
+  camera.fov = camState.fov;
+  camera.updateProjectionMatrix();
+  camera.lookAt(camState.look);
+  G.shake = Math.max(0, G.shake - rdt * 1.6);
+}
+
+/* ---------------- 伤害数字 / 界面 ---------------- */
+const dmgLayer = $('#dmg');
+const floaters = [];
+function showDamage(n, kind, pos) {
+  const el = document.createElement('div');
+  el.className = 'num ' + kind;
+  el.textContent = n.toLocaleString('en-US');
+  dmgLayer.appendChild(el);
+  floaters.push({ el, pos: pos.clone().add(new V3(rr(-0.4, 0.4), 0, 0)), t: 0, life: kind === 'crit' ? 1.6 : 1.0, vy: kind === 'crit' ? 0.6 : 1.1 });
+}
+function toast(msg) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(toast.h);
+  toast.h = setTimeout(() => (el.hidden = true), 1600);
+}
+const pv = new V3();
+function updateUI(rdt) {
+  for (const f of floaters) {
+    f.t += rdt;
+    f.pos.y += f.vy * rdt;
+    pv.copy(f.pos).project(camera);
+    const x = (pv.x * 0.5 + 0.5) * innerWidth, y = (-pv.y * 0.5 + 0.5) * innerHeight;
+    const pop = f.t < 0.12 ? 1.6 - (f.t / 0.12) * 0.6 : 1;
+    f.el.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%) scale(${pop})`;
+    f.el.style.opacity = String(1 - smooth(f.life * 0.65, f.life, f.t));
+    if (f.t > f.life) f.el.remove();
+  }
+  for (let i = floaters.length - 1; i >= 0; i--) if (floaters[i].t > floaters[i].life) floaters.splice(i, 1);
+  $('#hpFill').style.width = `${(slime.hp / slime.maxHp) * 100}%`;
+  $('#hpText').textContent = `${Math.max(0, Math.round(slime.hp)).toLocaleString('en-US')} / ${slime.maxHp.toLocaleString('en-US')}`;
+  const btnE = $('#btnE'), btn1 = $('#btn1');
+  btnE.style.setProperty('--cd', G.eActive ? 0 : G.eCd / E_CD);
+  btn1.style.setProperty('--cd', G.s1Cd / S1_CD);
+  btnE.classList.toggle('on', G.eActive);
+  $('#cdE').textContent = G.eCd > 0 && !G.eActive ? G.eCd.toFixed(1) : '';
+  $('#cd1').textContent = G.s1Cd > 0 ? G.s1Cd.toFixed(1) : '';
+  const banner = $('#banner');
+  banner.hidden = !G.eActive;
+  if (G.eActive) {
+    $('#bannerText').textContent = G.eStage === 1 && !stick.busy && G.time - G.eStageT < 2.4 ? '再按普攻 · 终结「蔷薇缚」' : G.eStage === 2 ? '蔷薇缚 · 收刀' : '蔷薇刃 · 普攻变为「蔷薇连斩」';
+    $('#bannerBar').style.width = `${(G.eTimer / E_DURATION) * 100}%`;
+  }
+  $('#btnA').classList.toggle('rose', G.eActive);
+  const combo = $('#combo');
+  const show = G.real - G.comboHitsT < 2.2 && G.hits > 1;
+  combo.hidden = !show;
+  if (show) $('#comboN').textContent = G.hits;
+}
+
+/* ---------------- 主循环 ---------------- */
+const cur = { base: new V3(), tip: new V3() };
+let wasIn = false;
+function inTrail(t) {
+  const w = stick.clip?.spec.trail;
+  if (!w) return false;
+  return w.some(([a, b]) => t >= a && t <= b);
+}
+function step(rdt) {
+  G.real += rdt;
+  let dt;
+  if (G.hitstop > 0) {
+    G.hitstop -= rdt;
+    dt = 0;
+  } else {
+    dt = rdt * timeScale();
+    G.slowT = Math.max(0, G.slowT - rdt);
+  }
+  // 定时器
+  const due = G.timers.filter((t) => t.t <= G.time + dt);
+  G.timers = G.timers.filter((t) => t.t > G.time + dt);
+  // 连招取消窗口
+  if (G.queue && stick.busy && stick.clip.spec.cancel !== undefined && stick.t >= stick.clip.spec.cancel) runQueue();
+  if (G.queue && G.real - G.queueT > 1.0) G.queue = null;
+  // 刀光：在本帧时间段内细分采样
+  if (stick.clip && dt > 0) {
+    const t0 = stick.t, t1 = Math.min(stick.t + dt, stick.clip.dur), n = 6;
+    for (let k = 1; k <= n; k++) {
+      const tk = t0 + ((t1 - t0) * k) / n;
+      const inn = inTrail(tk);
+      if (inn) {
+        if (!wasIn) slash.trail.cut();
+        stick.bladeSample(tk, cur);
+        slash.trail.push(cur.base, cur.tip, G.time + (dt * k) / n);
+      }
+      wasIn = inn;
+    }
+  }
+  G.time += dt;
+  const evs = stick.update(dt);
+  for (const ev of evs) onEvent(ev);
+  for (const t of due) t.fn();
+  // 闲置太久就回到原位
+  if (!stick.busy && !G.locked && G.time - G.idleSince > 0.5) {
+    if (stick.stance !== 'sheathed' && stick.pose.root.distanceTo(HOME) > 0.6 && !G.queue) play('retreat', retreatSpec(stick.pose.root, HOME, stick.stance));
+  }
+  // E 状态
+  if (G.eActive && !G.locked) {
+    G.eTimer -= dt;
+    if (G.eTimer <= 0) {
+      G.eActive = false;
+      G.eCd = E_CD;
+      G.eStage = 0;
+      if (!stick.busy) play('calm', { dur: 0.45, stance: 'guard', keys: [{ t: 0.45, idle: 'guard' }] });
+      else stick.stance = 'guard';
+    }
+  }
+  if (!G.eActive) G.eCd = Math.max(0, G.eCd - dt);
+  G.s1Cd = Math.max(0, G.s1Cd - dt);
+  stick.glow = lerp(stick.glow, G.eActive ? 1 : 0, 1 - Math.exp(-rdt * 6));
+  if (G.eActive && dt > 0) rose.aura(stick.J.hR.clone().addScaledVector(stick.J.blade, 0.3), stick.J.tip, dt, stick.busy ? 55 : 22);
+  slime.update(dt);
+  rose.update(dt);
+  slash.update(dt);
+  // 画面特效
+  const fx = G.fxv;
+  const cineTau = G.cine ? G.time - G.cine.t0 : -1;
+  const wantDark = cineTau >= 0 && cineTau < 3.0 ? smooth(0, 0.5, cineTau) * (cineTau < 0.64 ? 1 : 0.55) : 0;
+  const wantTint = cineTau >= 0 && cineTau < 3.0 ? (cineTau < 0.64 ? smooth(0, 0.5, cineTau) * 0.8 : 0.45) : 0;
+  fx.dark = lerp(fx.dark, wantDark, 1 - Math.exp(-rdt * 6));
+  fx.tint = lerp(fx.tint, wantTint, 1 - Math.exp(-rdt * 6));
+  fx.line = Math.max(0, (fx.line || 0) - rdt * 1.6);
+  fx.flash = Math.max(0, (fx.flash || 0) - rdt * 3.2);
+  fx.split = Math.max(0, (fx.split || 0) - rdt * 0.06);
+  fx.aberr = Math.max(0, (fx.aberr || 0) - rdt * 0.05);
+  SU.uLine.value = fx.line;
+  SU.uLineW.value = fx.line;
+  SU.uReveal.value = 1;
+  SU.uFlash.value = fx.flash;
+  SU.uSplit.value = fx.split;
+  SU.uAberr.value = fx.aberr + fx.dark * 0.004;
+  SU.uDark.value = fx.dark;
+  SU.uTint.value = fx.tint;
+  SU.uTime.value = G.real;
+  updateCamera(rdt);
+  // 斩线跟随斩击在画面中的高度
+  const ly = new V3(0, 1.55, 0).add(slime.group.position).project(camera).y * 0.5 + 0.5;
+  SU.uLineY.value = clamp(ly, 0.2, 0.8);
+  SU.uAngle.value = -0.035;
+  updateUI(rdt);
+}
+function render() {
+  composer.render();
+}
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  composer.setSize(w, h);
+  composer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  SU.uAspect.value = w / h;
+}
+addEventListener('resize', resize);
+resize();
+
+let last = performance.now();
+function frame(now) {
+  const rdt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  if (G.ready && !G.paused) step(rdt);
+  if (!G.paused) render();
+  requestAnimationFrame(frame);
+}
+
+/* ---------------- 输入 ---------------- */
+addEventListener('keydown', (e) => {
+  if (e.repeat) return;
+  const k = e.key.toLowerCase();
+  if (k === 'j' || k === ' ') press('attack');
+  else if (k === 'e') press('e');
+  else if (k === '1' || k === 'q') press('s1');
+  else return;
+  e.preventDefault();
+});
+for (const [id, kind] of [['#btnA', 'attack'], ['#btnE', 'e'], ['#btn1', 's1']])
+  $(id).addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    press(kind);
+  });
+let drag = null;
+canvas.addEventListener('pointerdown', (e) => {
+  drag = { x: e.clientX, y: e.clientY, yaw: orbit.yaw, pitch: orbit.pitch, moved: false };
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if (Math.hypot(dx, dy) > 6) drag.moved = true;
+  orbit.yaw = clamp(drag.yaw - dx * 0.006, -1.3, 1.3);
+  orbit.pitch = clamp(drag.pitch + dy * 0.004, -0.25, 0.45);
+});
+canvas.addEventListener('pointerup', () => {
+  if (drag && !drag.moved && (!matchMedia('(pointer: coarse)').matches)) press('attack');
+  drag = null;
+});
+canvas.addEventListener('dblclick', () => {
+  orbit.yaw = 0;
+  orbit.pitch = 0;
+});
+
+/* ---------------- 启动 ---------------- */
+(async () => {
+  try {
+    await slime.load(await loadMochiBuffer());
+    G.ready = true;
+    $('#loading').hidden = true;
+  } catch (err) {
+    $('#loading').textContent = '模型加载失败：' + err.message;
+    console.error(err);
+  }
+})();
+requestAnimationFrame(frame);
+
+// 调试 / 自动测试用
+window.__fight = {
+  G, stick, slime, rose, slash, camera, press, render,
+  pause(b = true) {
+    G.paused = b;
+  },
+  advance(sec, fps = 60) {
+    const n = Math.round(sec * fps);
+    for (let i = 0; i < n; i++) step(1 / fps);
+    render();
+  },
+};

@@ -316,12 +316,13 @@ function addFlower(P, M, f, pal) {
   const S = f.size, st = f.stage;
   const hipH = S * 0.27, hipR = S * 0.115;
   const age = f.age ?? 1;
+  const lo = !!f.lod; // 低模：用于大量实例化的特效
 
   // 花托（蔷薇果的雏形）
   const hipProf = (t) => ({ r: hipR * (0.32 + 0.68 * Math.pow(Math.sin(Math.PI * t * 0.82), 0.8)), y: t * hipH });
-  addLathe(P.green, M, 12, 8, hipProf, (t, a, out) => out.copy(GC.hipLow).lerp(GC.hip, smooth(0, 0.6, t)).multiplyScalar(1 + 0.06 * noise3(a * 3, t * 4, f.seed % 97)));
+  addLathe(P.green, M, lo ? 8 : 12, lo ? 5 : 8, hipProf, (t, a, out) => out.copy(GC.hipLow).lerp(GC.hip, smooth(0, 0.6, t)).multiplyScalar(1 + 0.06 * noise3(a * 3, t * 4, f.seed % 97)));
   const rimR = hipProf(1).r;
-  addLathe(P.green, M, 12, 3, (t) => ({ r: rimR * (1 - t), y: hipH - 0.04 * S * Math.sin(Math.PI * t * 0.5) }), (t, a, out) => out.copy(GC.hip).lerp(GC.disc, smooth(0.2, 0.9, t)));
+  addLathe(P.green, M, lo ? 8 : 12, lo ? 2 : 3, (t) => ({ r: rimR * (1 - t), y: hipH - 0.04 * S * Math.sin(Math.PI * t * 0.5) }), (t, a, out) => out.copy(GC.hip).lerp(GC.disc, smooth(0.2, 0.9, t)));
 
   // 萼片 ×5（“五兄弟，二有须、二无须、一半有”）
   const so = smooth(0.12, 0.62, st);
@@ -338,7 +339,7 @@ function addFlower(P, M, f, pal) {
     };
     const Ms = M.clone().multiply(rotY(ang)).multiply(trans(0, hipH * 0.93, rimR * 0.95));
     addBlade(P.green, Ms, {
-      L, half, top: 0, nu: 6, nv: lobes ? 26 : 16, flip: false,
+      L, half, top: 0, nu: lo ? 3 : 6, nv: lo ? 9 : lobes ? 26 : 16, flip: false,
       a0: lerp(16, 92, so) * DEG + rr(r, -0.1, 0.1),
       a1: lerp(-4, 150, so) * DEG + rr(r, -0.15, 0.15),
       bendPow: 1.1, reflex: so * 30 * DEG, reflexStart: 0.3,
@@ -364,7 +365,7 @@ function addFlower(P, M, f, pal) {
     Mp.multiply(new THREE.Matrix4().makeRotationZ(rr(r, -0.1, 0.1) * o)).multiply(rotY(rr(r, -0.12, 0.12) * o));
     const ko = 1 / (1.55 * W);
     addBlade(P.petal, Mp, {
-      L, half: petalHalf(W), top: 0.32, notch: 0.035, rho0,
+      L, half: petalHalf(W), top: 0.32, notch: 0.035, rho0, nu: lo ? 6 : 12, nv: lo ? 8 : 16,
       a0: lerp(lerp(24, 10, k), lerp(74, 50, k), o) * DEG + rr(r, -0.07, 0.07) * o,
       a1: lerp(lerp(-20, -34, k), lerp(98, 58, k), o) * DEG + rr(r, -0.08, 0.08),
       bendPow: 1.25,
@@ -379,7 +380,7 @@ function addFlower(P, M, f, pal) {
   // 雄蕊与柱头
   if (st > 0.62 && f.stamens !== false) {
     const vis = smooth(0.62, 1, st);
-    const ns = 46;
+    const ns = lo ? 16 : 46;
     for (let j = 0; j < ns; j++) {
       const a = j * 137.508 * DEG;
       const rad = hipR * rr(r, 0.28, 0.62);
@@ -391,17 +392,17 @@ function addFlower(P, M, f, pal) {
       const p1 = p0.clone().addScaledVector(d, len * 0.5);
       const p2 = p1.clone().addScaledVector(d, len * 0.5).add(new V3(ca, 0, sa).multiplyScalar(len * 0.12));
       const pts = sampleCurve([p0, p1, p2], 4).map((p) => p.applyMatrix4(M));
-      addTube(P.stamen, pts, { radius: (t) => S * 0.011 * (1 - 0.3 * t), radial: 4, color: (t, aa, dd, pp, out) => out.copy(GC.filament).multiplyScalar(lerp(0.7, 1, t)) });
+      addTube(P.stamen, pts, { radius: (t) => S * (lo ? 0.016 : 0.011) * (1 - 0.3 * t), radial: lo ? 3 : 4, color: (t, aa, dd, pp, out) => out.copy(GC.filament).multiplyScalar(lerp(0.7, 1, t)) });
       const tipDir = new V3().subVectors(p2, p1).normalize();
       const Ma = M.clone().multiply(basisMatrix(p2, tipDir, new V3(-sa, 0, ca)));
       const ar = S * rr(r, 0.026, 0.034);
-      addLathe(P.stamen, Ma, 6, 4, (t) => ({ r: ar * 0.62 * Math.sin(Math.PI * t), y: -ar * Math.cos(Math.PI * t) + ar * 0.6 }), (t, aa, out) => out.copy(GC.anther).lerp(GC.antherDark, 0.35 * Math.abs(Math.sin(aa * 2))));
+      addLathe(P.stamen, Ma, lo ? 4 : 6, lo ? 3 : 4, (t) => ({ r: ar * 0.62 * Math.sin(Math.PI * t), y: -ar * Math.cos(Math.PI * t) + ar * 0.6 }), (t, aa, out) => out.copy(GC.anther).lerp(GC.antherDark, 0.35 * Math.abs(Math.sin(aa * 2))));
     }
-    for (let j = 0; j < 9; j++) {
-      const a = j * 137.508 * DEG, rad = hipR * 0.16 * Math.sqrt(j / 9);
+    for (let j = 0, nst = lo ? 4 : 9; j < nst; j++) {
+      const a = j * 137.508 * DEG, rad = hipR * 0.16 * Math.sqrt(j / nst);
       const Mc = M.clone().multiply(trans(rad * Math.cos(a), hipH + S * 0.02, -rad * Math.sin(a)));
       const sr = S * 0.03;
-      addLathe(P.stamen, Mc, 6, 4, (t) => ({ r: sr * Math.sin(Math.PI * t), y: -sr * 0.8 * Math.cos(Math.PI * t) }), (t, aa, out) => out.copy(GC.stigma).multiplyScalar(lerp(0.75, 1, t)));
+      addLathe(P.stamen, Mc, lo ? 4 : 6, lo ? 3 : 4, (t) => ({ r: sr * Math.sin(Math.PI * t), y: -sr * 0.8 * Math.cos(Math.PI * t) }), (t, aa, out) => out.copy(GC.stigma).multiplyScalar(lerp(0.75, 1, t)));
     }
   }
 }
@@ -411,8 +412,8 @@ function addFlower(P, M, f, pal) {
 /* ------------------------------------------------------------------ */
 
 function addLeaflet(B, M, o) {
-  const { len, wid, fold, arch, curl, young, seed, vary } = o;
-  const nu = 10, nT = 15, nv = nT * 4;
+  const { len, wid, fold, arch, curl, young, seed, vary, lod } = o;
+  const nu = lod ? 4 : 10, nT = lod ? 9 : 15, nv = nT * (lod ? 3 : 4);
   const base = B.n;
   const c1 = young > 0 ? GC.leaf.clone().lerp(GC.leafYoung, young * 0.55) : GC.leaf;
   const c2 = young > 0 ? GC.leaf2.clone().lerp(GC.leafYoung2, young * 0.7) : GC.leaf2;
@@ -443,7 +444,7 @@ function addLeaflet(B, M, o) {
 
 /** 羽状复叶。局部：叶柄基部在原点，叶轴沿 +Y，叶面朝 +Z。 */
 function addCompoundLeaf(P, M, o, r) {
-  const { size = 1, n = 5, young = 0 } = o;
+  const { size = 1, n = 5, young = 0, lod = false } = o;
   const pairs = (n - 1) >> 1;
   const pet = 1.25 * size, gap = 1.45 * size;
   const Lr = pet + gap * pairs;
@@ -453,12 +454,12 @@ function addCompoundLeaf(P, M, o, r) {
   const pts = [];
   for (let k = 0; k <= 14; k++) pts.push(rachis(k / 14).applyMatrix4(M));
   const rc = young > 0 ? GC.rachis.clone().lerp(GC.leafYoung, young * 0.8) : GC.rachis;
-  addTube(P.green, pts, { radius: (t) => size * lerp(0.075, 0.04, t), radial: 5, color: (t, a, d, p, out) => out.copy(rc) });
+  addTube(P.green, pts, { radius: (t) => size * lerp(0.075, 0.04, t), radial: lod ? 4 : 5, color: (t, a, d, p, out) => out.copy(rc) });
   // 托叶（贴生于叶柄基部，边缘细裂）
   for (const sgn of [-1, 1]) {
     const Ms = M.clone().multiply(basisMatrix(new V3(0, 0, 0), new V3(sgn * 0.25, 1, 0.05), new V3(0, 0, 1)));
     addBlade(P.leaf, Ms, {
-      L: pet * 0.75, top: 0, nu: 4, nv: 14, flip: false, a0: 0, a1: 0.25,
+      L: pet * 0.75, top: 0, nu: lod ? 2 : 4, nv: lod ? 8 : 14, flip: false, a0: 0, a1: 0.25,
       half: (v) => size * 0.11 * Math.sin(Math.PI * Math.pow(v, 0.7)) * (1 + 0.45 * Math.abs(Math.sin(v * 28))),
       kappa: () => 0, color: (u, v, out) => out.copy(GC.leaf2).lerp(GC.leafEdge, 0.3),
     });
@@ -474,7 +475,7 @@ function addCompoundLeaf(P, M, o, r) {
     const Ml = M.clone().multiply(basisMatrix(p.addScaledVector(D, 0.08 * size), D, face));
     addLeaflet(P.leaf, Ml, {
       len: lenL, wid: lenL * rr(r, 0.29, 0.34), fold: rr(r, 0.18, 0.34) + young * 0.35, arch: rr(r, 0.04, 0.12), curl: rr(r, 0.05, 0.16),
-      young, seed: r() * 1000, vary: rr(r, 0.9, 1.08),
+      young, seed: r() * 1000, vary: rr(r, 0.9, 1.08), lod,
     });
   };
   for (let p = 0; p < pairs; p++) {
@@ -951,6 +952,41 @@ export function assembleGarland({ middles = 2, seed = 1, palette = 'pink' } = {}
   g.add(right);
   g.userData = { kind: 'garland', middles, length: middles * MIDDLE_LENGTH };
   return g;
+}
+
+/* ------------------------------------------------------------------ */
+/* 单件几何（供特效实例化使用）                                          */
+/* ------------------------------------------------------------------ */
+
+/** 一朵花：返回 { petal, green }（雄蕊并入 green）。局部：花托底部在原点，花朝 +Y，单位 cm。 */
+export function createBloomGeometries({ stage = 1, size = 3, petals = 22, seed = 1, palette = 'white', lod = true, openCenter = 0.8 } = {}) {
+  const P = makeParts();
+  addFlower(P, new THREE.Matrix4(), { stage, size, petals, seed, openCenter, lod }, getPalette(palette));
+  for (let i = 0; i < P.stamen.i.length; i++) P.stamen.i[i] += P.green.n;
+  P.green.p.push(...P.stamen.p);
+  P.green.c.push(...P.stamen.c);
+  P.green.t.push(...P.stamen.t);
+  P.green.i.push(...P.stamen.i);
+  return { petal: P.petal.geometry(), green: P.green.geometry() };
+}
+
+/** 一片羽状复叶：返回 { leaf, green }。局部：叶柄基部在原点，叶轴沿 +Y，叶面朝 +Z，单位 cm。 */
+export function createLeafGeometries({ size = 1, n = 5, seed = 1, young = 0, lod = true } = {}) {
+  const P = makeParts();
+  addCompoundLeaf(P, new THREE.Matrix4(), { size, n, young, lod }, mulberry32(seed));
+  return { leaf: P.leaf.geometry(), green: P.green.geometry() };
+}
+
+/** 一片散落的花瓣（略带杯状和反卷）。局部：基部在原点，沿 +Y，单位 cm。 */
+export function createPetalGeometry({ length = 3, seed = 1, palette = 'white', open = 0.85 } = {}) {
+  const B = new Builder(), r = mulberry32(seed), W = length * 0.56;
+  addBlade(B, null, {
+    L: length, half: petalHalf(W), top: 0.32, notch: 0.035, nu: 6, nv: 8,
+    a0: lerp(10, 40, open) * DEG, a1: lerp(20, 75, open) * DEG, bendPow: 1.3, reflex: 0.3 * open,
+    kappa: (sv) => (1 / (1.4 * W)) * (1.2 - 0.7 * sv), roll: open, rollPow: 2.6, ruffle: 0.03, seed: r() * 50,
+    color: petalColor(getPalette(palette), 0.2, open, 1, 1, r() * 20),
+  });
+  return B.geometry();
 }
 
 export function disposeSegment(obj) {
