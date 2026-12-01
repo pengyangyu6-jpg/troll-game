@@ -1,7 +1,8 @@
 /*
  * fx.js — 战斗特效
  *   RoseFX   蔷薇：弯曲的藤蔓沿路径“生长”（着色器裁切），藤上花朵与复叶瞬间绽放，
- *            之后凋零（变褐、下垂、花瓣掉落、藤蔓碎散）或被一阵风吹散成花瓣。
+ *            之后凋零（变褐、下垂、花瓣掉落、藤蔓碎散）或被一阵风吹散成花瓣；
+ *            E 技能时八条藤从画面外伸进来缠上刀身，刀身留下细藤与小蔷薇（附魔）。
  *   SlashFX  刀光拖尾、巨大新月斩、命中闪光、地面冲击环。
  *   ScreenFX 全屏后期：横向斩线、画面错位、色散、闪白、蔷薇色暗角。
  * 所有藤蔓路径都带弯曲（正弦摆动 + 末端卷须），不会是直线。
@@ -362,74 +363,143 @@ export class RoseFX {
       this.release(a);
       return;
     }
-    const n = a.kind === 'leaf' ? 2 : a.kind === 'bud' ? 4 : a.kind === 'half' ? 7 : 11;
+    let n = a.kind === 'leaf' ? 2 : a.kind === 'bud' ? 4 : a.kind === 'half' ? 7 : 11;
+    if (o.few) n = Math.ceil(n * 0.45);
     for (let j = 0; j < n; j++) {
       const v = new V3(rr(-1, 1), rr(-0.4, 1), rr(-1, 1)).normalize().multiplyScalar(rr(0.8, 2.6) * (o.force ?? 1));
       if (o.out) v.addScaledVector(o.out, rr(1, 3));
       this.emitPetal(a.pos.clone().add(new V3(rr(-0.15, 0.15), rr(-0.1, 0.15), rr(-0.15, 0.15))), v, {
-        tint: a.kind === 'leaf' ? LEAF_PETAL : o.brown ? WITHER_PETAL : a.tint, wind: o.wind, life: rr(2.2, 3.6), drag: o.drag ?? 1.1, g: o.g ?? 0.6,
+        tint: a.kind === 'leaf' ? LEAF_PETAL : o.brown ? WITHER_PETAL.clone().lerp(a.tint, 0.35) : a.tint, wind: o.wind, life: o.few ? rr(1.0, 1.8) : rr(2.2, 3.6), drag: o.drag ?? 1.1, g: o.g ?? 0.6,
       });
     }
     this.release(a);
   }
 
-  /* —— 一技能：八方蔷薇 —— */
-  burst8(center, facing, opts = {}) {
-    const now = this.time, toCam = opts.toCam || new V3(0, 0.3, 1).normalize();
-    const vines = [], start = now;
-    const base = Math.atan2(facing.x, facing.z);
-    const tgt = opts.target;
+  /* —— E：八个方向的蔷薇从画面外伸进来，缠上刀身，随后凋零 —— */
+  enchantVines(base, tip, cam, o = {}) {
+    const now = this.time;
+    const fwd = cam.look.clone().sub(cam.pos).normalize();
+    const right = new V3().crossVectors(fwd, UP).normalize(), up = new V3().crossVectors(right, fwd).normalize();
+    const d = cam.pos.distanceTo(cam.look), hh = d * Math.tan((cam.fov * Math.PI) / 360), hw = hh * cam.aspect;
+    const axis = tip.clone().sub(base), BLn = axis.length();
+    axis.normalize();
+    const toCam = cam.pos.clone().sub(base.clone().lerp(tip, 0.5)).normalize();
+    const vines = [];
+    const order = [0, 4, 2, 6, 1, 5, 3, 7];
     for (let i = 0; i < 8; i++) {
-      const th = base + (i * Math.PI) / 4 + rr(-0.12, 0.12);
-      const dir = new V3(Math.sin(th), 0, Math.cos(th)), side = new V3(dir.z, 0, -dir.x);
-      let Lm = rr(5.4, 6.8);
-      let endY = null;
-      if (i === 0 && tgt) {
-        Lm = Math.max(2.5, Math.hypot(tgt.x - center.x, tgt.z - center.z) - opts.targetR * 0.75);
-        endY = opts.targetY;
+      const ph = (i * Math.PI) / 4 + rr(-0.16, 0.16);
+      const start = cam.look.clone().addScaledVector(right, Math.cos(ph) * hw * rr(1.2, 1.4)).addScaledVector(up, Math.sin(ph) * hh * rr(1.2, 1.4)).addScaledVector(fwd, rr(-1, 2));
+      start.y = Math.max(start.y, -0.6);
+      // 接触点沿刀身分布，最后绕刀身缠约一圈
+      const f = 0.14 + 0.74 * (order[i] / 7);
+      const end = base.clone().addScaledVector(axis, BLn * f);
+      const rad = start.clone().sub(end);
+      rad.addScaledVector(axis, -rad.dot(axis)).normalize();
+      const b2 = new V3().crossVectors(axis, rad);
+      const approach = end.clone().addScaledVector(rad, rr(0.4, 0.6)).addScaledVector(axis, rr(-0.2, 0.2));
+      const dir = approach.clone().sub(start), dist = dir.length();
+      dir.normalize();
+      const perp = new V3().crossVectors(dir, fwd).normalize();
+      const w = rr(0.5, 1.0) * (rnd() < 0.5 ? -1 : 1);
+      const ctrl = [start];
+      for (const [t, k] of [[0.28, 1], [0.55, -0.7], [0.8, 0.35]]) ctrl.push(start.clone().addScaledVector(dir, dist * t).addScaledVector(perp, w * k).addScaledVector(up, rr(-0.25, 0.25)));
+      ctrl.push(approach);
+      const turn = rnd() < 0.5 ? -1 : 1, adv = rr(-0.25, 0.25);
+      for (let q = 0; q <= 9; q++) {
+        const a = (q / 9) * Math.PI * 2 * 0.95 * turn;
+        ctrl.push(end.clone().addScaledVector(axis, (adv * q) / 9).addScaledVector(rad, Math.cos(a) * 0.08).addScaledVector(b2, Math.sin(a) * 0.08));
       }
-      const A = rr(0.35, 0.75), w = rr(0.9, 1.5), ph = rr(0, 6.3), H = i === 0 ? 0.6 : rr(0.35, 1.7), sgn = rnd() < 0.5 ? -1 : 1;
-      const ctrl = [];
-      for (let s = 0; s <= Lm + 1e-6; s += 0.45) {
-        const lat = A * Math.sin(s * w + ph) * smooth(0, 1.6, s);
-        let y = 0.06 + H * Math.pow(Math.sin(Math.PI * clamp(s / Lm, 0, 1)), 1.25);
-        if (endY !== null) y = lerp(0.06 + H * Math.sin(Math.PI * clamp(s / Lm, 0, 1) * 0.6), endY, smooth(0.55, 1, s / Lm));
-        ctrl.push(center.clone().addScaledVector(dir, s).addScaledVector(side, lat).add(new V3(0, y, 0)));
-      }
-      const end = ctrl[ctrl.length - 1];
-      if (endY === null) {
-        // 末端卷须：向上、向内打一个卷
-        const r0 = rr(0.25, 0.4);
-        for (let q = 1; q <= 5; q++) {
-          const a = (q / 5) * Math.PI * 1.6;
-          ctrl.push(end.clone().addScaledVector(dir, Math.sin(a) * r0).add(new V3(0, (1 - Math.cos(a)) * r0, 0)).addScaledVector(side, sgn * q * 0.06));
-        }
-      }
-      const pts = curvy(ctrl, 0.09);
-      const v = new Vine(this.scene, pts, { r0: 0.11, r1: 0.03 });
-      v.start = start + rr(0, 0.04);
-      v.dur = rr(0.26, 0.34);
+      const pts = curvy(ctrl, 0.07);
+      const v = new Vine(this.scene, pts, { r0: 0.085, r1: 0.022 });
+      v.start = now + rr(0, 0.07);
+      v.dur = rr(0.36, 0.46);
       vines.push(v);
-      for (let s = rr(0.5, 0.8); s < v.L - 0.3; s += rr(0.55, 0.85)) this.attach(v, pick(['open', 'open', 'open', 'half', 'half', 'bud']), s / v.L, toCam);
-      for (let s = rr(0.3, 0.5); s < v.L - 0.2; s += rr(0.45, 0.7)) this.attach(v, 'leaf', s / v.L, toCam);
-      // 分枝
-      for (let b = 0; b < 2; b++) {
-        const t0 = rr(0.3, 0.62), k = v.index(t0), P = v.pts[k];
-        const bd = dir.clone().applyAxisAngle(UP, (b ? 1 : -1) * rr(0.5, 0.9));
-        const bs = new V3(bd.z, 0, -bd.x), bl = rr(1.6, 2.5), bctrl = [];
-        for (let s = 0; s <= bl + 1e-6; s += 0.35) bctrl.push(P.clone().addScaledVector(bd, s).addScaledVector(bs, 0.3 * Math.sin(s * 2.2 + b)).add(new V3(0, 0.45 * Math.sin(Math.PI * s / bl), 0)));
-        const bp = curvy(bctrl, 0.09);
-        const bv = new Vine(this.scene, bp, { r0: 0.06, r1: 0.02 });
-        bv.start = v.start + v.dur * outCubicInv(t0);
-        bv.dur = 0.2;
-        vines.push(bv);
-        for (let s = rr(0.35, 0.6); s < bv.L - 0.15; s += rr(0.5, 0.7)) this.attach(bv, pick(['open', 'half', 'bud']), s / bv.L, toCam, { size: 0.85 });
-        for (let s = 0.25; s < bv.L; s += rr(0.45, 0.65)) this.attach(bv, 'leaf', s / bv.L, toCam, { size: 0.8 });
-      }
+      const coil = (v.L - 0.9) / v.L;
+      for (let s = rr(0.6, 1.2); s / v.L < coil - 0.06; s += rr(1.5, 2.0)) this.attach(v, pick(['open', 'open', 'half', 'bud']), s / v.L, toCam, { size: 0.95 });
+      for (let s = rr(0.9, 1.3); s / v.L < coil; s += rr(1.0, 1.3)) this.attach(v, 'leaf', s / v.L, toCam, { size: 0.85 });
     }
-    const grp = { kind: 'burst', vines, start, witherAt: start + (opts.hold ?? 1.15), mode: 'grow' };
+    const grp = { kind: 'transient', vines, start: now, witherAt: now + (o.hold ?? 1.0), mode: 'grow', wd: 0.4, dd: 0.3, ddur: 0.5, spread: 0.12 };
     this.groups.push(grp);
     return grp;
+  }
+
+  /* —— 附魔后刀身上缠着的细藤与小蔷薇 —— */
+  bladeEnchant(sword, { grip, blade, sori }) {
+    const pts = [];
+    const turns = 3.3, y0 = grip + 0.04, y1 = grip + blade * 0.74;
+    for (let k = 0; k <= 140; k++) {
+      const f = k / 140, y = lerp(y0, y1, f), s = (y - grip) / blade, a = f * turns * Math.PI * 2;
+      pts.push(new V3(Math.cos(a) * 0.05 * (1 + 0.15 * Math.sin(f * 17)), y, -sori * s * s + Math.sin(a) * 0.072));
+    }
+    const v = new Vine(sword, pts, { r0: 0.017, r1: 0.008, thorns: false });
+    v.mesh.castShadow = false;
+    const M = getMaterials('white');
+    const petalMat = M.petal.clone();
+    petalMat.color.set('#c41d3f');
+    const blooms = [];
+    const bg = this.pools.open.meshes, lg = this.pools.leaf.meshes;
+    for (const [f, sc, kind] of [[0.04, 0.34, 'r'], [0.3, 0.26, 'l'], [0.42, 0.28, 'r'], [0.62, 0.24, 'l'], [0.78, 0.22, 'r']]) {
+      const k = Math.round(f * (pts.length - 1)), P = pts[k];
+      const out = new V3(P.x, 0, P.z + sori * ((P.y - grip) / blade) ** 2).normalize();
+      const g = new THREE.Group();
+      if (kind === 'r') {
+        g.add(new THREE.Mesh(bg[0].geometry, petalMat), new THREE.Mesh(bg[1].geometry, M.green));
+        g.quaternion.setFromUnitVectors(UP, out.clone().add(new V3(0, 0.35, 0)).normalize());
+      } else {
+        g.add(new THREE.Mesh(lg[0].geometry, M.leaf), new THREE.Mesh(lg[1].geometry, M.green));
+        g.quaternion.setFromUnitVectors(UP, out.clone().add(new V3(0, 0.9, 0)).normalize());
+      }
+      g.position.copy(P);
+      g.scale.setScalar(0);
+      g.userData = { size: sc, t: f };
+      sword.add(g);
+      blooms.push(g);
+    }
+    const e = { vine: v, blooms, born: null, gone: null, sword };
+    v.mesh.visible = false;
+    this.enchants = this.enchants || [];
+    this.enchants.push(e);
+    return {
+      grow: () => {
+        e.born = this.time;
+        e.gone = null;
+        v.mesh.visible = true;
+        v.u.uWither.value = 0;
+        v.u.uDissolve.value = 0;
+      },
+      wither: () => {
+        if (e.born === null || e.gone !== null) return;
+        e.gone = this.time;
+        const wp = new V3();
+        for (const g of blooms)
+          for (let j = 0; j < 4; j++) this.emitPetal(g.getWorldPosition(wp), new V3(rr(-1, 1), rr(0, 1.2), rr(-1, 1)), { life: rr(1.2, 2.2), drag: 1.5, g: 0.6 });
+      },
+      get active() {
+        return e.born !== null && e.gone === null;
+      },
+    };
+  }
+  updateEnchants(now) {
+    for (const e of this.enchants || []) {
+      if (e.born === null) continue;
+      const g = clamp((now - e.born) / 0.5, 0, 1);
+      e.vine.u.uGrow.value = outCubic(g) * (1 + e.vine.u.uTaper.value);
+      let fade = 1;
+      if (e.gone !== null) {
+        const w = clamp((now - e.gone) / 0.45, 0, 1);
+        e.vine.u.uWither.value = w;
+        e.vine.u.uDissolve.value = clamp((now - e.gone - 0.15) / 0.4, 0, 1);
+        fade = 1 - w;
+        if (now - e.gone > 0.6) {
+          e.born = null;
+          e.vine.mesh.visible = false;
+        }
+      }
+      for (const b of e.blooms) {
+        const s = e.born === null ? 0 : outBack((now - e.born - 0.12 - b.userData.t * 0.3) / 0.28) * fade;
+        b.scale.setScalar(Math.max(0, s) * b.userData.size);
+      }
+    }
   }
 
   /* —— 终结技：从画面外伸进来、缠住怪物的蔷薇 —— */
@@ -535,22 +605,25 @@ export class RoseFX {
         v.u.uGrow.value = grow * (1 + v.u.uTaper.value);
         for (const a of v.atts) if (a.born === null && grow >= a.t) a.born = now;
       }
-      if (grp.kind === 'burst' && grp.mode === 'grow' && now >= grp.witherAt) {
+      if (grp.witherAt !== undefined && grp.mode === 'grow' && now >= grp.witherAt) {
         grp.mode = 'wither';
         for (const v of grp.vines) {
-          v.witherStart = now + rr(0, 0.25);
-          for (const a of v.atts) a.wither = v.witherStart + a.t * 0.35 + rr(0, 0.1);
+          v.witherStart = now + rr(0, grp.spread ?? 0.25);
+          for (const a of v.atts) a.wither = v.witherStart + a.t * (grp.wd ?? 0.6) * 0.5 + rr(0, 0.08);
         }
       }
       if (grp.mode === 'wither') {
         let alive = false;
         for (const v of grp.vines) {
-          const w = clamp((now - v.witherStart) / 0.6, 0, 1);
+          const w = clamp((now - v.witherStart) / (grp.wd ?? 0.6), 0, 1);
           v.u.uWither.value = w;
-          v.u.uDissolve.value = clamp((now - v.witherStart - 0.55) / 0.75, 0, 1);
+          v.u.uDissolve.value = clamp((now - v.witherStart - (grp.dd ?? 0.55)) / (grp.ddur ?? 0.75), 0, 1);
           for (const a of v.atts) {
             if (a.gone) continue;
-            if (a.wither !== null && now > a.wither + 0.5) this.burstAtt(a, now, { brown: a.kind !== 'leaf', force: 0.35, g: 1.4, drag: 2.2, wind: new V3(0.2, -0.1, 0.1) });
+            if (a.wither !== null && now > a.wither + 0.4) {
+              if (a.kind === 'leaf') this.release(a);
+              else this.burstAtt(a, now, { brown: true, force: 0.3, g: 1.6, drag: 2.4, wind: new V3(0.15, -0.3, 0.1), few: true });
+            }
           }
           if (v.u.uDissolve.value < 1) alive = true;
         }
@@ -583,6 +656,7 @@ export class RoseFX {
       }
     }
     this.groups = this.groups.filter((g) => !g.done);
+    this.updateEnchants(now);
 
     // 花瓣
     const m = this._m, q = this._q, e = this._e, sc = new V3();
@@ -631,9 +705,6 @@ export class RoseFX {
     for (const p of Object.values(this.pools)) p.flush();
     this.petalPool.flush();
   }
-}
-function outCubicInv(y) {
-  return 1 - Math.cbrt(1 - clamp(y, 0, 1));
 }
 
 /* ------------------------------------------------------------------ */

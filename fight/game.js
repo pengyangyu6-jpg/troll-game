@@ -1,8 +1,7 @@
 /*
  * game.js — 蔷薇剑士 vs 莓莓糰子
  *   J / 鼠标左键 / 普攻按钮：普攻（三连）
- *   E：蔷薇刃 —— 之后的普攻变为「蔷薇连斩」两段（第二段为终结技）
- *   1（或 Q）：一技能「八方蔷薇」
+ *   E：蔷薇刃 —— 八方蔷薇从画面外伸来缠上刀身，刀被附魔；之后的普攻变为「蔷薇连斩」两段（第二段为终结技）
  */
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -153,16 +152,17 @@ const stick = new Stickman({ home: HOME, target });
 scene.add(stick.group);
 const rose = new RoseFX(scene);
 const slash = new SlashFX(scene);
+const enchant = rose.bladeEnchant(stick.sword, SWORD);
 
 /* ---------------- 游戏状态 ---------------- */
 const G = {
   time: 0, real: 0, hitstop: 0, slowT: 0, slowDur: 0, slowMin: 1,
-  eActive: false, eTimer: 0, eCd: 0, s1Cd: 0, eStage: 0, eStageT: -9,
+  eActive: false, eTimer: 0, eCd: 0, eStage: 0, eStageT: -9, eFx: null,
   combo: 0, lastNormalEnd: -9, queue: null, queueT: 0, locked: false,
   shake: 0, cine: null, timers: [], idleSince: 0, bindGrp: null, fxv: { dark: 0, tint: 0 },
   hits: 0, comboHitsT: -9, ready: false, paused: false,
 };
-const E_DURATION = 20, E_CD = 4, S1_CD = 3;
+const E_DURATION = 20, E_CD = 4;
 
 function timeScale() {
   if (G.slowT <= 0) return 1;
@@ -195,12 +195,8 @@ function press(kind) {
     startAttack();
   } else if (kind === 'e') {
     if (G.eActive || G.eCd > 0) return pulse('#btnE');
-    if (busy) return queue('e');
-    play('ecast');
-  } else if (kind === 's1') {
-    if (G.s1Cd > 0) return pulse('#btn1');
-    if (busy || stick.stance === 'sheathed') return queue('s1');
-    startS1();
+    if (busy || stick.stance === 'sheathed') return queue('e');
+    startE();
   }
 }
 function queue(k) {
@@ -225,18 +221,26 @@ function startAttack() {
   play(['n1', 'n2', 'n3'][G.combo]);
   G.combo++;
 }
-function startS1() {
-  G.s1Cd = S1_CD;
-  play('skill1');
+function startE() {
+  play('ecast');
+  // 镜头移到主角右侧，刀身居中；蔷薇藤从这个画面的外面伸进来
+  stick.bladeSample(0.45, cur);
+  const R = stick.pose.root.clone();
+  const f = target.clone().sub(R).setY(0).normalize(), r = new V3(-f.z, 0, f.x);
+  const bc = cur.base.clone().lerp(cur.tip, 0.5);
+  const look = bc.clone().lerp(R.clone().add(new V3(0, 1.6, 0)), 0.4);
+  const pos = R.clone().addScaledVector(r, 6.2).addScaledVector(f, 1.7).add(new V3(0, 2.1, 0));
+  const pos2 = R.clone().addScaledVector(r, 5.7).addScaledVector(f, 1.5).add(new V3(0, 2.0, 0));
+  startCine([{ t: 0.3, pos: pos.toArray(), look: look.toArray(), fov: 38 }, { t: 1.6, pos: pos2.toArray(), look: look.toArray(), fov: 37 }], [1.7, 2.4]);
+  const w = widenFactor();
+  G.eFx = { base: cur.base.clone(), tip: cur.tip.clone(), cam: { pos: look.clone().add(pos.clone().sub(look).multiplyScalar(w)), look, fov: 38, aspect: camera.aspect } };
 }
 function runQueue() {
   const k = G.queue;
   G.queue = null;
   if (k === 'attack') startAttack();
   else if (k === 'e') {
-    if (!G.eActive && G.eCd <= 0) play('ecast');
-  } else if (k === 's1') {
-    if (G.s1Cd <= 0) startS1();
+    if (!G.eActive && G.eCd <= 0) startE();
   }
 }
 function pulse(sel) {
@@ -295,20 +299,31 @@ function onEvent(ev) {
     case 'leap':
       slash.ring(new V3(2.9, 0, 2.2), 2.2, '#ff8fab', 0.35);
       break;
+    case 'roseIn':
+      if (G.eFx) rose.enchantVines(G.eFx.base, G.eFx.tip, G.eFx.cam, { hold: 0.78 });
+      break;
     case 'eon': {
+      // 蔷薇触到刀身：附魔
       G.eActive = true;
       G.eTimer = E_DURATION;
       G.eStage = 0;
-      for (let i = 0; i < 70; i++) {
-        const a = (i / 70) * Math.PI * 2;
-        rose.emitPetal(J.hR.clone().addScaledVector(J.blade, rr(0.2, 1.5)), new V3(Math.cos(a) * rr(1.5, 3.5), rr(0.5, 2.5), Math.sin(a) * rr(1.5, 3.5)), { life: rr(1.2, 2.2), drag: 1.8 });
+      enchant.grow();
+      const mid = J.hR.clone().addScaledVector(J.blade, SWORD.grip + SWORD.blade * 0.5);
+      for (let i = 0; i < 60; i++) {
+        const a = (i / 60) * Math.PI * 2;
+        rose.emitPetal(J.hR.clone().addScaledVector(J.blade, rr(0.2, 1.5)), new V3(Math.cos(a) * rr(1.2, 3), rr(0.3, 2.2), Math.sin(a) * rr(1.2, 3)), { life: rr(1.2, 2.2), drag: 1.8 });
       }
       slash.ring(stick.pose.root, 3.4, '#ff5c86', 0.55);
-      slash.flash(J.tip.clone().lerp(J.hR, 0.4), 3, '#ff8fb0', 0.3);
+      slash.flash(mid, 3.6, '#ff8fb0', 0.35);
+      G.fxv.flash = 0.18;
+      G.shake = Math.max(G.shake, 0.15);
       break;
     }
     case 'charge':
-      G.cine = { t0: G.time, from: { pos: camera.position.clone(), look: camLook.clone(), fov: camera.fov } };
+      startCine(CINE, [3.6, 4.7]);
+      break;
+    case 'sheathStart':
+      enchant.wither();
       break;
     case 'bigslash': {
       const c = J.chest.clone().setY(1.55);
@@ -340,21 +355,6 @@ function onEvent(ev) {
       G.eActive = false;
       G.eCd = E_CD;
       G.eStage = 0;
-      break;
-    }
-    case 'bloom8': {
-      const center = stick.pose.root.clone().addScaledVector(faceDir(), 0.65);
-      center.y = 0.02;
-      const toCam = camera.position.clone().sub(center).normalize();
-      const sc = slime.center.clone().add(slime.group.position);
-      rose.burst8(center, sc.clone().sub(center).setY(0).normalize(), { target: sc, targetR: slime.radius, targetY: 1.3, toCam, hold: 1.1 });
-      slash.ring(center, 7.5, '#ff4f7a', 0.6);
-      slash.flash(center.clone().setY(0.4), 3, '#ff9ab4', 0.25);
-      G.shake = 0.25;
-      after(0.26, () => {
-        dealDamage(9870, 'e', 0.9, { lift: 1, at: hitPoint().add(new V3(0, 0.8, 0)) });
-        slash.flash(hitPoint(), 3, '#ff9ab4');
-      });
       break;
     }
     case 'end':
@@ -432,8 +432,14 @@ const CINE = [
   { t: 3.3, pos: [3.3, 2.0, 7.7], look: [-0.9, 1.75, 2.0], fov: 33 },
   { t: 3.6, pos: [3.3, 2.0, 7.7], look: [-0.9, 1.75, 2.0], fov: 33 },
 ];
-function cineCam(tau, from, out) {
-  const keys = [{ t: 0, pos: from.pos.toArray(), look: from.look.toArray(), fov: from.fov }, ...CINE];
+const widenFactor = () => clamp(Math.pow(1.3 / camera.aspect, 0.8), 1, 2.6);
+function startCine(keys, back) {
+  const w = widenFactor();
+  const from = { pos: camState.pos.clone().sub(camState.look).divideScalar(w).add(camState.look), look: camState.look.clone(), fov: camState.fov };
+  G.cine = { t0: G.time, from, keys, back };
+}
+function cineCam(tau, from, list, out) {
+  const keys = [{ t: 0, pos: from.pos.toArray(), look: from.look.toArray(), fov: from.fov }, ...list];
   let i = 0;
   while (i < keys.length - 2 && keys[i + 1].t <= tau) i++;
   const a = keys[i], b = keys[i + 1];
@@ -451,16 +457,16 @@ function updateCamera(rdt) {
   let want = shotA;
   if (G.cine) {
     const tau = G.time - G.cine.t0;
-    cineCam(tau, G.cine.from, shotB);
-    const back = smooth(3.6, 4.7, tau);
+    cineCam(tau, G.cine.from, G.cine.keys, shotB);
+    const back = smooth(G.cine.back[0], G.cine.back[1], tau);
     shotB.pos.lerp(shotA.pos, back);
     shotB.look.lerp(shotA.look, back);
     shotB.fov = lerp(shotB.fov, shotA.fov, back);
     want = shotB;
-    if (tau > 4.7) G.cine = null;
+    if (tau > G.cine.back[1]) G.cine = null;
   }
   // 竖屏 / 窄屏时把镜头拉远，保证主角和史莱姆都在画面里
-  const widen = clamp(Math.pow(1.3 / camera.aspect, 0.8), 1, 2.6);
+  const widen = widenFactor();
   if (widen > 1) want.pos.sub(want.look).multiplyScalar(widen).add(want.look);
   if (!camInit || G.cine) {
     camState.pos.copy(want.pos);
@@ -514,12 +520,10 @@ function updateUI(rdt) {
   for (let i = floaters.length - 1; i >= 0; i--) if (floaters[i].t > floaters[i].life) floaters.splice(i, 1);
   $('#hpFill').style.width = `${(slime.hp / slime.maxHp) * 100}%`;
   $('#hpText').textContent = `${Math.max(0, Math.round(slime.hp)).toLocaleString('en-US')} / ${slime.maxHp.toLocaleString('en-US')}`;
-  const btnE = $('#btnE'), btn1 = $('#btn1');
+  const btnE = $('#btnE');
   btnE.style.setProperty('--cd', G.eActive ? 0 : G.eCd / E_CD);
-  btn1.style.setProperty('--cd', G.s1Cd / S1_CD);
   btnE.classList.toggle('on', G.eActive);
   $('#cdE').textContent = G.eCd > 0 && !G.eActive ? G.eCd.toFixed(1) : '';
-  $('#cd1').textContent = G.s1Cd > 0 ? G.s1Cd.toFixed(1) : '';
   const banner = $('#banner');
   banner.hidden = !G.eActive;
   if (G.eActive) {
@@ -586,12 +590,12 @@ function step(rdt) {
       G.eActive = false;
       G.eCd = E_CD;
       G.eStage = 0;
+      enchant.wither();
       if (!stick.busy) play('calm', { dur: 0.45, stance: 'guard', keys: [{ t: 0.45, idle: 'guard' }] });
       else stick.stance = 'guard';
     }
   }
   if (!G.eActive) G.eCd = Math.max(0, G.eCd - dt);
-  G.s1Cd = Math.max(0, G.s1Cd - dt);
   stick.glow = lerp(stick.glow, G.eActive ? 1 : 0, 1 - Math.exp(-rdt * 6));
   if (G.eActive && dt > 0) rose.aura(stick.J.hR.clone().addScaledVector(stick.J.blade, 0.3), stick.J.tip, dt, stick.busy ? 55 : 22);
   slime.update(dt);
@@ -599,7 +603,7 @@ function step(rdt) {
   slash.update(dt);
   // 画面特效
   const fx = G.fxv;
-  const cineTau = G.cine ? G.time - G.cine.t0 : -1;
+  const cineTau = G.cine && G.cine.keys === CINE ? G.time - G.cine.t0 : -1;
   const wantDark = cineTau >= 0 && cineTau < 3.0 ? smooth(0, 0.5, cineTau) * (cineTau < 0.64 ? 1 : 0.55) : 0;
   const wantTint = cineTau >= 0 && cineTau < 3.0 ? (cineTau < 0.64 ? smooth(0, 0.5, cineTau) * 0.8 : 0.45) : 0;
   fx.dark = lerp(fx.dark, wantDark, 1 - Math.exp(-rdt * 6));
@@ -654,11 +658,10 @@ addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (k === 'j' || k === ' ') press('attack');
   else if (k === 'e') press('e');
-  else if (k === '1' || k === 'q') press('s1');
   else return;
   e.preventDefault();
 });
-for (const [id, kind] of [['#btnA', 'attack'], ['#btnE', 'e'], ['#btn1', 's1']])
+for (const [id, kind] of [['#btnA', 'attack'], ['#btnE', 'e']])
   $(id).addEventListener('pointerdown', (e) => {
     e.preventDefault();
     press(kind);

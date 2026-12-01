@@ -534,14 +534,16 @@ export const ACTIONS = {
     ],
   },
 
-  // —— E：蔷薇刃（进入强化） ——
+  // —— E：蔷薇刃 —— 刀竖举在身前，八方蔷薇从画面外伸来缠上刀身，刀被附魔
   ecast: {
-    dur: 0.8, stance: 'eguard',
-    events: [{ t: 0.3, type: 'eon' }],
+    dur: 2.05, stance: 'eguard',
+    events: [{ t: 0.1, type: 'roseIn' }, { t: 0.58, type: 'eon' }],
     keys: [
-      { t: 0.22, yaw: 'face', rHand: [0.08, 1.95, 0.45], blade: [0.02, 1, 0.04], edge: [-1, 0, 0], lGrip: 0, lHand: [-0.02, 2.15, 0.52], twist: 0.05, pelvisH: 1.42, lean: 0 },
-      { t: 0.5, rHand: [0.08, 2.0, 0.45], lHand: [-0.02, 2.5, 0.5] },
-      { t: 0.8, idle: 'eguard' },
+      { t: 0.28, yaw: 'face', rHand: [0.18, 1.6, 0.55], blade: [0.12, 1, 0.22], edge: [0, -0.22, 1], lGrip: 1, twist: 0.12, pelvisH: 1.4, lean: 0.03, side: 0, rFoot: [0.3, 0, 0.32], lFoot: [-0.32, 0, -0.3], ease: 'out' },
+      { t: 0.5, rHand: [0.18, 1.6, 0.55] },
+      { t: 0.66, rHand: [0.18, 1.72, 0.55], pelvisH: 1.44, ease: 'out' },
+      { t: 1.55, rHand: [0.18, 1.68, 0.55], pelvisH: 1.42, ease: 'soft' },
+      { t: 2.05, idle: 'eguard' },
     ],
   },
 
@@ -591,18 +593,6 @@ export const ACTIONS = {
       { t: 2.95, ins: BL, ease: 'in' },
       { t: 3.35, sHold: 0, ease: 'soft' },
       { t: 4.5, idle: 'sheathed' },
-    ],
-  },
-
-  // —— 一技能：八方蔷薇 ——
-  skill1: {
-    dur: 1.55, keepOut: 3.0,
-    events: [{ t: 0.31, type: 'bloom8' }],
-    keys: [
-      { t: 0.16, rel: [0, 0.55, 0], yaw: 'face', rHand: [0.05, 2.55, 0.25], blade: [0, -1, 0.12], edge: [0, 0, 1], lGrip: 1, pelvisH: 1.45, lean: 0, twist: 0, rFoot: [0.3, 0.3, 0.2], lFoot: [-0.3, 0.3, -0.2] },
-      { t: 0.31, rel: [0, 0, 0], rHand: [0.0, 1.05, 0.62], blade: [0, -1, 0.18], pelvisH: 0.92, lean: 0.48, rFoot: [0.42, 0, 0.35], lFoot: [-0.42, 0, -0.4], ease: 'snap' },
-      { t: 1.0, pelvisH: 0.95 },
-      { t: 1.55, idle: 'guard' },
     ],
   },
 
