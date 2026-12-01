@@ -2,7 +2,9 @@
  * fx.js — 战斗特效
  *   RoseFX   蔷薇：弯曲的藤蔓沿路径“生长”（着色器裁切），藤上花朵与复叶瞬间绽放，
  *            之后凋零（变褐、下垂、花瓣掉落、藤蔓碎散）或被一阵风吹散成花瓣；
- *            E 技能时八条藤从画面外伸进来缠上刀身，刀身留下细藤与小蔷薇（附魔）。
+ *            E 技能时八条藤从画面外伸进来缠上刀身（附魔）。
+ *   Sparks   光效粒子：沿速度拉长的发光光点，用于命中火花、刀光碎光、藤蔓生长的光头、
+ *            汇聚 / 环形冲击 / 沿路径流动的光流，引导视线。
  *   SlashFX  刀光拖尾、巨大新月斩、命中闪光、地面冲击环。
  *   ScreenFX 全屏后期：横向斩线、画面错位、色散、闪白、蔷薇色暗角。
  * 所有藤蔓路径都带弯曲（正弦摆动 + 末端卷须），不会是直线。
@@ -372,6 +374,7 @@ export class RoseFX {
         tint: a.kind === 'leaf' ? LEAF_PETAL : o.brown ? WITHER_PETAL.clone().lerp(a.tint, 0.35) : a.tint, wind: o.wind, life: o.few ? rr(1.0, 1.8) : rr(2.2, 3.6), drag: o.drag ?? 1.1, g: o.g ?? 0.6,
       });
     }
+    if (this.sparks && !o.brown) for (let j = 0; j < 3; j++) this.sparks.emit(a.pos, new V3(rr(-1.5, 1.5), rr(0, 2), rr(-1.5, 1.5)), { color: pick(['#ffd6e4', '#ffcf8a']), i: 4, size: 0.05, life: rr(0.5, 1.1), tw: 0.5, drag: 1.4 });
     this.release(a);
   }
 
@@ -421,85 +424,6 @@ export class RoseFX {
     const grp = { kind: 'transient', vines, start: now, witherAt: now + (o.hold ?? 1.0), mode: 'grow', wd: 0.4, dd: 0.3, ddur: 0.5, spread: 0.12 };
     this.groups.push(grp);
     return grp;
-  }
-
-  /* —— 附魔后刀身上缠着的细藤与小蔷薇 —— */
-  bladeEnchant(sword, { grip, blade, sori }) {
-    const pts = [];
-    const turns = 3.3, y0 = grip + 0.04, y1 = grip + blade * 0.74;
-    for (let k = 0; k <= 140; k++) {
-      const f = k / 140, y = lerp(y0, y1, f), s = (y - grip) / blade, a = f * turns * Math.PI * 2;
-      pts.push(new V3(Math.cos(a) * 0.05 * (1 + 0.15 * Math.sin(f * 17)), y, -sori * s * s + Math.sin(a) * 0.072));
-    }
-    const v = new Vine(sword, pts, { r0: 0.017, r1: 0.008, thorns: false });
-    v.mesh.castShadow = false;
-    const M = getMaterials('white');
-    const petalMat = M.petal.clone();
-    petalMat.color.set('#c41d3f');
-    const blooms = [];
-    const bg = this.pools.open.meshes, lg = this.pools.leaf.meshes;
-    for (const [f, sc, kind] of [[0.04, 0.34, 'r'], [0.3, 0.26, 'l'], [0.42, 0.28, 'r'], [0.62, 0.24, 'l'], [0.78, 0.22, 'r']]) {
-      const k = Math.round(f * (pts.length - 1)), P = pts[k];
-      const out = new V3(P.x, 0, P.z + sori * ((P.y - grip) / blade) ** 2).normalize();
-      const g = new THREE.Group();
-      if (kind === 'r') {
-        g.add(new THREE.Mesh(bg[0].geometry, petalMat), new THREE.Mesh(bg[1].geometry, M.green));
-        g.quaternion.setFromUnitVectors(UP, out.clone().add(new V3(0, 0.35, 0)).normalize());
-      } else {
-        g.add(new THREE.Mesh(lg[0].geometry, M.leaf), new THREE.Mesh(lg[1].geometry, M.green));
-        g.quaternion.setFromUnitVectors(UP, out.clone().add(new V3(0, 0.9, 0)).normalize());
-      }
-      g.position.copy(P);
-      g.scale.setScalar(0);
-      g.userData = { size: sc, t: f };
-      sword.add(g);
-      blooms.push(g);
-    }
-    const e = { vine: v, blooms, born: null, gone: null, sword };
-    v.mesh.visible = false;
-    this.enchants = this.enchants || [];
-    this.enchants.push(e);
-    return {
-      grow: () => {
-        e.born = this.time;
-        e.gone = null;
-        v.mesh.visible = true;
-        v.u.uWither.value = 0;
-        v.u.uDissolve.value = 0;
-      },
-      wither: () => {
-        if (e.born === null || e.gone !== null) return;
-        e.gone = this.time;
-        const wp = new V3();
-        for (const g of blooms)
-          for (let j = 0; j < 4; j++) this.emitPetal(g.getWorldPosition(wp), new V3(rr(-1, 1), rr(0, 1.2), rr(-1, 1)), { life: rr(1.2, 2.2), drag: 1.5, g: 0.6 });
-      },
-      get active() {
-        return e.born !== null && e.gone === null;
-      },
-    };
-  }
-  updateEnchants(now) {
-    for (const e of this.enchants || []) {
-      if (e.born === null) continue;
-      const g = clamp((now - e.born) / 0.5, 0, 1);
-      e.vine.u.uGrow.value = outCubic(g) * (1 + e.vine.u.uTaper.value);
-      let fade = 1;
-      if (e.gone !== null) {
-        const w = clamp((now - e.gone) / 0.45, 0, 1);
-        e.vine.u.uWither.value = w;
-        e.vine.u.uDissolve.value = clamp((now - e.gone - 0.15) / 0.4, 0, 1);
-        fade = 1 - w;
-        if (now - e.gone > 0.6) {
-          e.born = null;
-          e.vine.mesh.visible = false;
-        }
-      }
-      for (const b of e.blooms) {
-        const s = e.born === null ? 0 : outBack((now - e.born - 0.12 - b.userData.t * 0.3) / 0.28) * fade;
-        b.scale.setScalar(Math.max(0, s) * b.userData.size);
-      }
-    }
   }
 
   /* —— 终结技：从画面外伸进来、缠住怪物的蔷薇 —— */
@@ -595,6 +519,7 @@ export class RoseFX {
 
   update(dt) {
     this.time += dt;
+    this.dt = dt;
     const now = this.time;
     // 藤蔓组
     for (const grp of this.groups) {
@@ -603,6 +528,13 @@ export class RoseFX {
         const grow = outCubic(g);
         v.grow = grow;
         v.u.uGrow.value = grow * (1 + v.u.uTaper.value);
+        if (this.sparks && g > 0 && g < 1 && this.dt > 0) {
+          // 生长的藤蔓前端是一颗发光的“光头”，后面拖着光尘，引导视线跟着藤走
+          const k = v.index(grow), P = v.pts[k], T = v.fr.T[k];
+          this.sparks.emit(P, T.clone().multiplyScalar(3), { color: '#ffd9e6', i: 7, size: 0.16, life: 0.09, stretch: 0.02 });
+          for (let j = 0; j < 2; j++)
+            this.sparks.emit(P.clone().add(new V3(rr(-0.08, 0.08), rr(-0.08, 0.08), rr(-0.08, 0.08))), new V3(rr(-0.4, 0.4), rr(-0.2, 0.6), rr(-0.4, 0.4)), { color: pick(['#ff5c8a', '#ffc9a0', '#ff8fb0']), i: 3.5, size: 0.045, life: rr(0.4, 0.8), tw: 0.6, drag: 1.5 });
+        }
         for (const a of v.atts) if (a.born === null && grow >= a.t) a.born = now;
       }
       if (grp.witherAt !== undefined && grp.mode === 'grow' && now >= grp.witherAt) {
@@ -618,6 +550,10 @@ export class RoseFX {
           const w = clamp((now - v.witherStart) / (grp.wd ?? 0.6), 0, 1);
           v.u.uWither.value = w;
           v.u.uDissolve.value = clamp((now - v.witherStart - (grp.dd ?? 0.55)) / (grp.ddur ?? 0.75), 0, 1);
+          if (this.sparks && v.u.uDissolve.value > 0 && v.u.uDissolve.value < 1 && rnd() < 0.9) {
+            const P = v.pts[Math.floor(rnd() * v.pts.length)];
+            this.sparks.emit(P, new V3(rr(-0.3, 0.3), rr(0.3, 1.0), rr(-0.3, 0.3)), { color: pick(['#ff9a6a', '#ff6a8a', '#ffd08a']), i: 2.6, size: 0.04, life: rr(0.5, 1.0), tw: 0.7, drag: 1, g: -0.2 });
+          }
           for (const a of v.atts) {
             if (a.gone) continue;
             if (a.wither !== null && now > a.wither + 0.4) {
@@ -638,6 +574,10 @@ export class RoseFX {
           for (const a of v.atts) if (!a.gone && t > a.t * 0.25) this.burstAtt(a, now, { out: a.pos.clone().sub(grp.center).setY(0.4).normalize(), wind: grp.wind, force: 1.2, g: 0.25, drag: 0.9 });
           if (!v.emitted) {
             v.emitted = true;
+            if (this.sparks) for (let s2 = 0.1; s2 < v.L; s2 += 0.22) {
+              const p = v.pts[v.index(s2 / v.L)];
+              this.sparks.emit(p, new V3(rr(-1.2, 1.2), rr(0, 1.8), rr(-1.2, 1.2)).add(grp.wind || new V3()), { color: pick(['#ffd6e4', '#ff6f9a', '#ffcf8a']), i: 4, size: 0.05, life: rr(0.6, 1.4), tw: 0.5, drag: 1.2 });
+            }
             for (let s = 0.2; s < v.L; s += 0.45) {
               const p = v.pts[v.index(s / v.L)];
               this.emitPetal(p, new V3(rr(-1, 1), rr(0, 1.5), rr(-1, 1)), { wind: grp.wind, life: rr(1.6, 3), g: 0.25, drag: 1 });
@@ -656,7 +596,6 @@ export class RoseFX {
       }
     }
     this.groups = this.groups.filter((g) => !g.done);
-    this.updateEnchants(now);
 
     // 花瓣
     const m = this._m, q = this._q, e = this._e, sc = new V3();
@@ -842,6 +781,15 @@ export class SlashFX {
     mesh.renderOrder = 6;
     this.scene.add(mesh);
     this.arcs.push({ mesh, mat, t0: this.time, dur, sweep });
+    if (this.sparks) {
+      const n = Math.round(24 + radius * 6);
+      for (let j = 0; j < n; j++) {
+        const u = rnd(), th = u * span, d = U.clone().multiplyScalar(Math.cos(th)).addScaledVector(V, Math.sin(th));
+        const tan = U.clone().multiplyScalar(-Math.sin(th)).addScaledVector(V, Math.cos(th));
+        const p = center.clone().addScaledVector(d, radius - width * rr(0, 0.9) * Math.sin(Math.PI * u));
+        this.sparks.emit(p, tan.multiplyScalar(rr(3, 9) + radius).addScaledVector(d, rr(0.3, 2.2)), { color: rnd() < 0.4 ? core : edge, i: rr(3, 6), size: rr(0.035, 0.07), life: rr(0.25, 0.55), stretch: 0.03, drag: 3, delay: u * sweep });
+      }
+    }
   }
   flash(pos, size = 2, color = '#ffd6e2', life = 0.18) {
     const m = new THREE.SpriteMaterial({ map: this.flareTex, color: new THREE.Color(color).multiplyScalar(3), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true });
@@ -899,6 +847,211 @@ export class SlashFX {
       }
     }
     this.rings = this.rings.filter((r) => !r.done);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 光效粒子                                                             */
+/* ------------------------------------------------------------------ */
+const SPARK_VS = `attribute vec3 iPos; attribute vec3 iVel; attribute vec4 iCol; attribute vec2 iSize;
+varying vec4 vCol; varying vec2 vQ;
+void main(){
+  vec4 mv = modelViewMatrix * vec4(iPos, 1.0);
+  vec3 vv = (modelViewMatrix * vec4(iVel, 0.0)).xyz;
+  float sp = length(vv.xy);
+  vec2 dir = sp > 1e-4 ? vv.xy / sp : vec2(1.0, 0.0);
+  vec2 nrm = vec2(-dir.y, dir.x);
+  float len = iSize.x + sp * iSize.y;
+  mv.xy += dir * position.x * len + nrm * position.y * iSize.x;
+  gl_Position = projectionMatrix * mv;
+  vCol = iCol; vQ = position.xy;
+}`;
+const SPARK_FS = `varying vec4 vCol; varying vec2 vQ;
+void main(){
+  float d = length(vQ);
+  if (d > 1.0) discard;
+  float a = (1.0 - d); a *= a;
+  float core = smoothstep(0.45, 0.0, d);
+  gl_FragColor = vec4(vCol.rgb * (a + core * 2.2) * vCol.a, 1.0);
+}`;
+const _col = new THREE.Color();
+
+export class Sparks {
+  constructor(scene, max = 7000) {
+    this.max = max;
+    this.n = 0;
+    this.time = 0;
+    this.P = new Float32Array(max * 3);
+    this.V = new Float32Array(max * 3);
+    this.C = new Float32Array(max * 3);
+    this.L = new Float32Array(max * 2); // 年龄, 寿命
+    this.S = new Float32Array(max * 3); // 大小, 拉伸, 强度
+    this.D = new Float32Array(max * 4); // 阻力, 重力, 闪烁, 随机相位
+    this.X = new Array(max).fill(null); // 吸引 / 路径
+    const base = new THREE.PlaneGeometry(2, 2);
+    const g = new THREE.InstancedBufferGeometry();
+    g.index = base.index;
+    g.setAttribute('position', base.attributes.position);
+    this.iPos = new THREE.InstancedBufferAttribute(new Float32Array(max * 3), 3).setUsage(THREE.DynamicDrawUsage);
+    this.iVel = new THREE.InstancedBufferAttribute(new Float32Array(max * 3), 3).setUsage(THREE.DynamicDrawUsage);
+    this.iCol = new THREE.InstancedBufferAttribute(new Float32Array(max * 4), 4).setUsage(THREE.DynamicDrawUsage);
+    this.iSize = new THREE.InstancedBufferAttribute(new Float32Array(max * 2), 2).setUsage(THREE.DynamicDrawUsage);
+    g.setAttribute('iPos', this.iPos);
+    g.setAttribute('iVel', this.iVel);
+    g.setAttribute('iCol', this.iCol);
+    g.setAttribute('iSize', this.iSize);
+    g.instanceCount = 0;
+    this.geo = g;
+    const mat = new THREE.ShaderMaterial({ vertexShader: SPARK_VS, fragmentShader: SPARK_FS, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
+    this.mesh = new THREE.Mesh(g, mat);
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 8;
+    scene.add(this.mesh);
+    this.pending = [];
+    this.gain = 0.62; // 全局亮度
+  }
+  /** o: color, i(强度), size, life, stretch, drag, g(重力), tw(闪烁 0–1), attract{to,k,kill}, path(u→V3)+speed, delay */
+  emit(p, v, o = {}) {
+    if (o.delay > 0) {
+      this.pending.push({ t: this.time + o.delay, p: p.clone(), v: v.clone(), o: { ...o, delay: 0 } });
+      return;
+    }
+    if (this.n >= this.max) return;
+    const i = this.n++;
+    this.P.set([p.x, p.y, p.z], i * 3);
+    this.V.set([v.x, v.y, v.z], i * 3);
+    _col.set(o.color || '#ffffff');
+    this.C.set([_col.r, _col.g, _col.b], i * 3);
+    this.L[i * 2] = 0;
+    this.L[i * 2 + 1] = o.life ?? 0.6;
+    this.S.set([o.size ?? 0.05, o.stretch ?? 0.012, o.i ?? 3], i * 3);
+    this.D.set([o.drag ?? 2, o.g ?? 0, o.tw ?? 0, rnd() * 6.28], i * 4);
+    this.X[i] = o.attract || o.path ? { attract: o.attract, path: o.path, speed: o.speed ?? 1, u: 0, jitter: o.jitter ?? 0 } : null;
+  }
+  burst(p, n, o = {}) {
+    const [s0, s1] = o.speed || [2, 6];
+    for (let j = 0; j < n; j++) {
+      let d = new V3(rr(-1, 1), rr(-1, 1), rr(-1, 1)).normalize();
+      if (o.dir) d = o.dir.clone().addScaledVector(d, o.spread ?? 0.6).normalize();
+      if (o.flat) d.y *= o.flat;
+      this.emit(p.clone().addScaledVector(d, o.r0 ?? 0), d.multiplyScalar(rr(s0, s1)).add(o.base || new V3()), {
+        ...o, color: Array.isArray(o.colors) ? pick(o.colors) : o.color, life: Array.isArray(o.life) ? rr(o.life[0], o.life[1]) : o.life, size: Array.isArray(o.size) ? rr(o.size[0], o.size[1]) : o.size,
+      });
+    }
+  }
+  /** 环形冲击：在 normal 所在平面内向外扩散 */
+  ring(c, n, o = {}) {
+    const N = (o.normal || UP).clone().normalize();
+    const A = new V3(1, 0, 0).cross(N);
+    if (A.lengthSq() < 1e-4) A.set(0, 0, 1).cross(N);
+    A.normalize();
+    const B = new V3().crossVectors(N, A);
+    for (let j = 0; j < n; j++) {
+      const a = (j / n) * Math.PI * 2 + rr(-0.05, 0.05);
+      const d = A.clone().multiplyScalar(Math.cos(a)).addScaledVector(B, Math.sin(a));
+      this.emit(c.clone().addScaledVector(d, o.r0 ?? 0.2), d.multiplyScalar(rr(o.speed?.[0] ?? 5, o.speed?.[1] ?? 8)).addScaledVector(N, rr(0, o.lift ?? 0.5)), {
+        ...o, color: Array.isArray(o.colors) ? pick(o.colors) : o.color, life: rr(o.life?.[0] ?? 0.4, o.life?.[1] ?? 0.7), size: o.size ?? 0.06, stretch: o.stretch ?? 0.03,
+      });
+    }
+  }
+  /** 从四周汇聚到目标点（到达即消失） */
+  converge(to, n, o = {}) {
+    for (let j = 0; j < n; j++) {
+      const d = new V3(rr(-1, 1), rr(-0.4, 1), rr(-1, 1)).normalize();
+      const p = to.clone().addScaledVector(d, rr(o.r?.[0] ?? 2, o.r?.[1] ?? 4));
+      const tang = new V3().crossVectors(d, UP).normalize().multiplyScalar(rr(1, 3) * (o.swirl ?? 1));
+      this.emit(p, tang, { ...o, color: Array.isArray(o.colors) ? pick(o.colors) : o.color, life: o.life ?? 1.2, size: o.size ?? 0.05, stretch: 0.03, drag: 1.2, attract: { to, k: o.k ?? 22, kill: 0.12 } });
+    }
+  }
+  /** 沿路径流动的光点：path(u) 返回 u∈[0,1] 处的位置 */
+  stream(path, n, o = {}) {
+    for (let j = 0; j < n; j++) this.emit(path(0), new V3(), { ...o, color: Array.isArray(o.colors) ? pick(o.colors) : o.color, path, speed: rr(o.speed?.[0] ?? 0.8, o.speed?.[1] ?? 1.4), delay: (o.delay ?? 0) + rr(0, o.spreadT ?? 0.3), jitter: o.jitter ?? 0.04 });
+  }
+  update(dt) {
+    this.time += dt;
+    if (this.pending.length) {
+      const due = this.pending.filter((q) => q.t <= this.time);
+      this.pending = this.pending.filter((q) => q.t > this.time);
+      for (const q of due) this.emit(q.p, q.v, q.o);
+    }
+    const P = this.P, V = this.V, C = this.C, L = this.L, S = this.S, D = this.D, X = this.X;
+    const ip = this.iPos.array, iv = this.iVel.array, ic = this.iCol.array, is = this.iSize.array;
+    let i = 0;
+    while (i < this.n) {
+      L[i * 2] += dt;
+      const age = L[i * 2], life = L[i * 2 + 1];
+      const x = X[i];
+      let dead = age >= life;
+      if (!dead && dt > 0) {
+        const i3 = i * 3;
+        if (x && x.path) {
+          x.u = Math.min(1, x.u + dt * x.speed);
+          const q = x.path(x.u);
+          const nx = q.x + Math.sin(age * 23 + D[i * 4 + 3]) * x.jitter, ny = q.y + Math.cos(age * 19 + D[i * 4 + 3]) * x.jitter, nz = q.z;
+          V[i3] = (nx - P[i3]) / dt;
+          V[i3 + 1] = (ny - P[i3 + 1]) / dt;
+          V[i3 + 2] = (nz - P[i3 + 2]) / dt;
+          P[i3] = nx;
+          P[i3 + 1] = ny;
+          P[i3 + 2] = nz;
+          if (x.u >= 1) dead = true;
+        } else {
+          if (x && x.attract) {
+            const t = x.attract.to, dx = t.x - P[i3], dy = t.y - P[i3 + 1], dz = t.z - P[i3 + 2];
+            const k = x.attract.k * dt;
+            V[i3] += dx * k;
+            V[i3 + 1] += dy * k;
+            V[i3 + 2] += dz * k;
+            if (dx * dx + dy * dy + dz * dz < x.attract.kill * x.attract.kill) dead = true;
+          }
+          const f = Math.exp(-D[i * 4] * dt);
+          V[i3] *= f;
+          V[i3 + 1] = V[i3 + 1] * f - D[i * 4 + 1] * dt;
+          V[i3 + 2] *= f;
+          P[i3] += V[i3] * dt;
+          P[i3 + 1] += V[i3 + 1] * dt;
+          P[i3 + 2] += V[i3 + 2] * dt;
+        }
+      }
+      if (dead) {
+        const j = --this.n;
+        if (j !== i) {
+          P.copyWithin(i * 3, j * 3, j * 3 + 3);
+          V.copyWithin(i * 3, j * 3, j * 3 + 3);
+          C.copyWithin(i * 3, j * 3, j * 3 + 3);
+          L.copyWithin(i * 2, j * 2, j * 2 + 2);
+          S.copyWithin(i * 3, j * 3, j * 3 + 3);
+          D.copyWithin(i * 4, j * 4, j * 4 + 4);
+          X[i] = X[j];
+        }
+        X[j] = null;
+        continue;
+      }
+      const u = age / life;
+      let a = Math.min(1, age / 0.04) * (1 - u * u);
+      const tw = D[i * 4 + 2];
+      if (tw > 0) a *= 1 - tw * (0.5 + 0.5 * Math.sin(this.time * 17 + D[i * 4 + 3]));
+      const inten = S[i * 3 + 2] * this.gain;
+      ip[i * 3] = P[i * 3];
+      ip[i * 3 + 1] = P[i * 3 + 1];
+      ip[i * 3 + 2] = P[i * 3 + 2];
+      iv[i * 3] = V[i * 3];
+      iv[i * 3 + 1] = V[i * 3 + 1];
+      iv[i * 3 + 2] = V[i * 3 + 2];
+      ic[i * 4] = C[i * 3] * inten;
+      ic[i * 4 + 1] = C[i * 3 + 1] * inten;
+      ic[i * 4 + 2] = C[i * 3 + 2] * inten;
+      ic[i * 4 + 3] = a;
+      is[i * 2] = S[i * 3] * (0.6 + 0.4 * (1 - u));
+      is[i * 2 + 1] = S[i * 3 + 1];
+      i++;
+    }
+    this.geo.instanceCount = this.n;
+    for (const at of [this.iPos, this.iVel, this.iCol, this.iSize]) {
+      at.needsUpdate = true;
+      at.clearUpdateRanges?.();
+      at.addUpdateRange?.(0, this.n * at.itemSize);
+    }
   }
 }
 

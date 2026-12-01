@@ -14,7 +14,8 @@ const DEG = Math.PI / 180;
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 
 export const DIM = { spine: 1.0, neck: 0.15, head: 0.27, shW: 0.2, shDrop: 0.08, upper: 0.72, fore: 0.7, hipW: 0.14, thigh: 0.82, shin: 0.8, limbR: 0.072, torsoR: 0.092 };
-export const SWORD = { grip: 0.13, blade: 1.42, sori: 0.05 };
+// 尺寸按「月下蔷薇」模型（weapon.js，缩放 0.555）：右手到刀身根部 0.22，刀身 1.55，刀尖向刀背弯约 0.29
+export const SWORD = { grip: 0.22, blade: 1.55, sori: 0.05, tipBack: 0.29, lGrip: 0.31 };
 export const HOME = new V3(0, 0, 6.6);
 
 const L = (a) => new V3(a[0], a[1], -a[2]);
@@ -32,9 +33,9 @@ const NUM = ['yaw', 'pelvisH', 'lean', 'twist', 'side', 'lGrip', 'lMouth', 'ins'
 
 /* ---------- 站姿模板 ---------- */
 const T = {
-  guard: { pelvisH: 1.36, lean: 0.12, twist: 0.3, side: 0, rHand: [0.22, 1.5, 0.6], blade: [0.05, 0.55, 1], edge: [0, -1, 0.55], lGrip: 1, lHand: [-0.3, 1.3, 0.4], lMouth: 0, rFoot: [0.3, 0, 0.42], lFoot: [-0.34, 0, -0.36], sMouth: [-0.3, 1.5, 0.55], sDir: [-0.93, -0.12, -0.35], sHold: 0, ins: 0, insW: 0 },
-  eguard: { pelvisH: 1.26, lean: 0.2, twist: -0.25, side: 0.04, rHand: [0.55, 1.18, 0.38], blade: [0.5, -0.5, 0.7], edge: [0.4, 0.6, 0.1], lGrip: 0, lHand: [-0.5, 1.35, 0.35], lMouth: 0, rFoot: [0.36, 0, 0.4], lFoot: [-0.38, 0, -0.42], sMouth: [-0.3, 1.5, 0.55], sDir: [-0.93, -0.12, -0.35], sHold: 0, ins: 0, insW: 0 },
-  sheathed: { pelvisH: 1.5, lean: 0.05, twist: 0.08, side: 0, rHand: [0.1, 1.4, 0.3], blade: [-0.3, -0.4, -0.85], edge: [0, 1, 0], lGrip: 0, lHand: [-0.3, 1.3, 0.3], lMouth: 1, rFoot: [0.24, 0, 0.2], lFoot: [-0.26, 0, -0.14], sMouth: [-0.3, 1.5, 0.55], sDir: [-0.93, -0.12, -0.35], sHold: 0, ins: SWORD.blade, insW: 1 },
+  guard: { pelvisH: 1.36, lean: 0.12, twist: 0.3, side: 0, rHand: [0.22, 1.5, 0.6], blade: [0.05, 0.55, 1], edge: [0, -1, 0.55], lGrip: 1, lHand: [-0.3, 1.3, 0.4], lMouth: 0, rFoot: [0.3, 0, 0.42], lFoot: [-0.34, 0, -0.36], sMouth: [-0.58, 1.68, 0.27], sDir: [-0.93, -0.15, -0.33], sHold: 0, ins: 0, insW: 0 },
+  eguard: { pelvisH: 1.26, lean: 0.2, twist: -0.25, side: 0.04, rHand: [0.55, 1.18, 0.38], blade: [0.5, -0.5, 0.7], edge: [0.4, 0.6, 0.1], lGrip: 0, lHand: [-0.5, 1.35, 0.35], lMouth: 0, rFoot: [0.36, 0, 0.4], lFoot: [-0.38, 0, -0.42], sMouth: [-0.58, 1.68, 0.27], sDir: [-0.93, -0.15, -0.33], sHold: 0, ins: 0, insW: 0 },
+  sheathed: { pelvisH: 1.5, lean: 0.05, twist: 0.08, side: 0, rHand: [0.1, 1.4, 0.3], blade: [-0.3, -0.4, -0.85], edge: [0, 1, 0], lGrip: 0, lHand: [-0.3, 1.3, 0.3], lMouth: 1, rFoot: [0.24, 0, 0.2], lFoot: [-0.26, 0, -0.14], sMouth: [-0.58, 1.68, 0.27], sDir: [-0.93, -0.15, -0.33], sHold: 0, ins: SWORD.blade, insW: 1 },
 };
 function template(name) {
   const t = T[name] || T.guard, o = {};
@@ -283,7 +284,9 @@ export class Stickman {
       blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, side: THREE.DoubleSide,
     });
     const glow = new THREE.Mesh(edgeGlowGeometry(), this.glowMat);
-    sword.add(bladeM, tsuba, habaki, handle, kashira, glow);
+    this.katana = new THREE.Group();
+    this.katana.add(bladeM, tsuba, habaki, handle, kashira, glow);
+    sword.add(this.katana);
     [tsuba, handle, kashira].forEach((m) => (m.castShadow = true));
     this.sword = sword;
     this.group.add(sword);
@@ -305,9 +308,19 @@ export class Stickman {
     band.rotation.x = Math.PI / 2;
     band.scale.set(0.75, 1.15, 1.4);
     band.position.set(0, 0.22, -0.002);
-    sheath.add(body, koiguchi, kojiri, band);
+    this.saya = new THREE.Group();
+    this.saya.add(body, koiguchi, kojiri, band);
+    sheath.add(this.saya);
     this.sheath = sheath;
     this.group.add(sheath);
+  }
+
+  /** 换上外部模型的刀与刀鞘（坐标约定见 weapon.js），隐藏内置的太刀 */
+  setWeapon(sword, sheath) {
+    this.katana.visible = false;
+    this.saya.visible = false;
+    this.sword.add(sword);
+    this.sheath.add(sheath);
   }
 
   /* ----- 动作控制 ----- */
@@ -387,7 +400,7 @@ export class Stickman {
 
     // 左手：自由 / 双手握柄 / 握住鞘口
     const lT = toW(p.lHand, new V3());
-    if (p.lGrip > 0.001) lT.lerp(J.hR.clone().addScaledVector(J.blade, -0.22), clamp(p.lGrip, 0, 1));
+    if (p.lGrip > 0.001) lT.lerp(J.hR.clone().addScaledVector(J.blade, -SWORD.lGrip), clamp(p.lGrip, 0, 1));
     if (p.lMouth > 0.001) lT.lerp(J.mouth.clone().addScaledVector(J.sDir, 0.05), clamp(p.lMouth, 0, 1));
     ik(J.shL, lT, DIM.upper, DIM.fore, dirW(new V3(-0.75, -0.45, 0.25), new V3()), J.elL, J.hL);
 
@@ -398,7 +411,7 @@ export class Stickman {
     ik(J.hipR, fR, DIM.thigh, DIM.shin, dirW(new V3(0.18, 0.1, -1), new V3()), J.knR, J.anR);
     J.toeL.copy(J.anL).add(dirW(new V3(-0.05, -0.05, -0.24), v));
     J.toeR.copy(J.anR).add(dirW(new V3(0.05, -0.05, -0.24), v));
-    J.tip.copy(J.hR).addScaledVector(J.blade, SWORD.grip + SWORD.blade);
+    J.tip.copy(J.hR).addScaledVector(J.blade, SWORD.grip + SWORD.blade).addScaledVector(this.edge || J.edge, -SWORD.tipBack);
     J.edge.copy(dirW(p.edge, v));
     J.insW = p.insW;
     return J;
@@ -587,7 +600,7 @@ export const ACTIONS = {
       { t: 0.7, rHand: [-0.6, 1.4, 0.78], blade: [-1, 0.0, 0.45], twist: 0.7, ease: 'lin' },
       { t: 0.82, rHand: [-0.85, 1.35, -0.05], blade: [-0.7, -0.05, -0.75], twist: 1.0, pelvisH: 0.95, lHand: [-0.2, 1.3, 0.6], ease: 'out' },
       { t: 1.55, rHand: [-0.82, 1.28, -0.02], blade: [-0.72, -0.25, -0.62], ease: 'soft' },
-      { t: 1.95, pelvisH: 1.42, lean: 0.06, twist: 0.12, side: 0, rHand: [1.15, 1.9, 0.78], blade: [-0.97, -0.12, -0.2], edge: [0, 1, 0], sHold: 1, sMouth: [-0.3, 1.5, 0.58], sDir: [-0.93, -0.12, -0.35], lMouth: 1, rFoot: [0.3, 0, 0.3], lFoot: [-0.3, 0, -0.25], ease: 'io' },
+      { t: 1.95, pelvisH: 1.42, lean: 0.06, twist: 0.12, side: 0, rHand: [1.05, 1.95, 0.85], blade: [-0.93, -0.15, -0.33], edge: [0, 1, 0], sHold: 1, sMouth: [-0.58, 1.68, 0.27], sDir: [-0.93, -0.15, -0.33], lMouth: 1, rFoot: [0.3, 0, 0.3], lFoot: [-0.3, 0, -0.25], ease: 'io' },
       { t: 2.2, insW: 1, ins: 0, ease: 'soft' },
       { t: 2.6, ins: BL * 0.42, ease: 'soft' },
       { t: 2.95, ins: BL, ease: 'in' },
@@ -601,7 +614,7 @@ export const ACTIONS = {
     dur: 1.0, stance: 'guard',
     keys: [
       { t: 0.25, sHold: 1, insW: 1, ins: BL, pelvisH: 1.4, ease: 'soft' },
-      { t: 0.5, ins: 0, rHand: [1.15, 1.9, 0.78], blade: [-0.97, -0.12, -0.2], ease: 'in2' },
+      { t: 0.5, ins: 0, rHand: [1.05, 1.95, 0.85], blade: [-0.93, -0.15, -0.33], ease: 'in2' },
       { t: 0.62, insW: 0, lMouth: 0, rHand: [0.9, 2.1, 0.5], blade: [0.3, 1, 0.3], ease: 'out' },
       { t: 0.8, sHold: 0, idle: 'guard', ease: 'soft' },
       { t: 1.0, idle: 'guard' },

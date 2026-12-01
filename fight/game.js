@@ -11,10 +11,11 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { Stickman, ACTIONS, HOME, retreatSpec, SWORD } from './stickman.js';
-import { RoseFX, SlashFX, ScreenShader, ROSE_TINTS } from './fx.js';
+import { RoseFX, SlashFX, Sparks, ScreenShader, ROSE_TINTS } from './fx.js';
 import { Slime } from './slime.js';
 import { createPetalGeometry, getMaterials, mulberry32 } from '../roses/rose-vine.js';
-import { loadMochiBuffer } from './mochi-asset.js';
+import { loadAsset } from './assets.js';
+import { loadMoonrose } from './weapon.js';
 
 const V3 = THREE.Vector3;
 const $ = (s) => document.querySelector(s);
@@ -26,6 +27,7 @@ const smooth = (a, b, x) => {
 };
 const rnd = mulberry32(77);
 const rr = (a, b) => a + (b - a) * rnd();
+const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
 
 /* ---------------- 渲染器与场景 ---------------- */
 const canvas = $('#c');
@@ -152,7 +154,27 @@ const stick = new Stickman({ home: HOME, target });
 scene.add(stick.group);
 const rose = new RoseFX(scene);
 const slash = new SlashFX(scene);
-const enchant = rose.bladeEnchant(stick.sword, SWORD);
+const sparks = new Sparks(scene);
+rose.sparks = sparks;
+slash.sparks = sparks;
+// 附魔：点亮「月下蔷薇」刀身上的发光茎纹（Awakening inlay），并让光点沿刀身升起
+const enchant = { level: 0, target: 0, inlay: [], blade: null };
+function setEnchant(on) {
+  if (!on && enchant.target > 0) sparks.burst(bladePoint(0.5), 50, { speed: [0.5, 2.2], colors: PC.opal.concat(PC.rose), i: 3.5, size: [0.03, 0.06], life: [0.6, 1.3], tw: 0.5, drag: 1.4 });
+  enchant.target = on ? 1 : 0;
+}
+// 粒子配色
+const PC = {
+  rose: ['#ff2d5f', '#ff5c8a', '#ff8fb0'],
+  hot: ['#ffffff', '#ffe0ea', '#ff9fbd'],
+  gold: ['#ffcf8a', '#ffe4b8', '#ffb46e'],
+  opal: ['#cdb8ff', '#ebe0ff', '#ffd6f0'],
+  steel: ['#ffffff', '#d7e4ff', '#9fb4ff'],
+};
+const rv = (k) => new V3(rr(-k, k), rr(-k, k), rr(-k, k));
+function bladePoint(u, J = stick.J) {
+  return J.hR.clone().addScaledVector(J.blade, SWORD.grip + SWORD.blade * u).addScaledVector(stick.edge, -SWORD.tipBack * u * u);
+}
 
 /* ---------------- 游戏状态 ---------------- */
 const G = {
@@ -160,7 +182,7 @@ const G = {
   eActive: false, eTimer: 0, eCd: 0, eStage: 0, eStageT: -9, eFx: null,
   combo: 0, lastNormalEnd: -9, queue: null, queueT: 0, locked: false,
   shake: 0, cine: null, timers: [], idleSince: 0, bindGrp: null, fxv: { dark: 0, tint: 0 },
-  hits: 0, comboHitsT: -9, ready: false, paused: false,
+  hits: 0, comboHitsT: -9, ready: false, paused: false, emitters: [], prevRoot: new V3(),
 };
 const E_DURATION = 20, E_CD = 4;
 
@@ -289,41 +311,90 @@ function onEvent(ev) {
       G.shake = Math.max(G.shake, 0.12 + 0.12 * ev.power);
       slash.flash(p, ev.kind === 'e' ? 3.2 : 2.2, ev.kind === 'e' ? '#ff9ab4' : '#e8eeff');
       arcFor(ev.arc, ev.kind === 'e');
+      {
+        const e = ev.kind === 'e' || eMode, dirS = slime.center.clone().add(slime.group.position).sub(stick.pose.root).setY(0).normalize();
+        sparks.burst(p, e ? 80 : 50, { speed: [5, 14], colors: e ? PC.hot.concat(PC.rose, PC.gold) : PC.steel, i: 5.5, size: [0.03, 0.07], life: [0.25, 0.6], stretch: 0.035, drag: 3.2, g: 3 });
+        sparks.ring(p, e ? 36 : 26, { normal: dirS, speed: [5, 8], colors: e ? PC.rose : PC.steel, i: 4, size: 0.05, life: [0.25, 0.45], drag: 2.5 });
+        sparks.burst(p, 18, { speed: [0.4, 1.8], colors: e ? PC.gold.concat(PC.opal) : PC.steel, i: 3, size: 0.05, life: [0.7, 1.3], tw: 0.6, drag: 1.5 });
+      }
       if (ev.kind === 'e' || eMode) for (let i = 0; i < 26; i++) rose.emitPetal(p, new V3(rr(-3, 3), rr(-0.5, 3.5), rr(-1, 3.5)), { life: rr(1.2, 2.4), drag: 1.4, wind: new V3(0.3, 0.1, 0.4) });
       break;
     }
     case 'dash':
       slash.ring(stick.pose.root, 2.4, '#ff8fab', 0.4);
+      sparks.ring(stick.pose.root.clone().setY(0.08), 40, { speed: [4, 7], colors: PC.rose.concat(PC.gold), i: 4, size: 0.05, life: [0.3, 0.5], lift: 0.4 });
+      G.emitters.push({ until: G.time + 0.42, fn: dashStreaks });
       for (let i = 0; i < 14; i++) rose.emitPetal(stick.pose.root.clone().add(new V3(0, 0.2, 0)), new V3(rr(-2, 2), rr(0.3, 2), rr(-2, 2)), { life: rr(1, 2) });
       break;
     case 'leap':
       slash.ring(new V3(2.9, 0, 2.2), 2.2, '#ff8fab', 0.35);
+      sparks.burst(stick.pose.root.clone().add(new V3(0, 0.3, 0)), 50, { dir: new V3(0, 1, 0), spread: 0.7, speed: [3, 8], colors: PC.hot.concat(PC.rose), i: 4.5, size: [0.03, 0.06], life: [0.3, 0.6], stretch: 0.03, drag: 2.5 });
+      sparks.ring(new V3(2.9, 0.08, 2.2), 36, { speed: [4, 6], colors: PC.rose, i: 3.5, size: 0.05, life: [0.3, 0.5] });
+      G.emitters.push({ until: G.time + 0.5, fn: dashStreaks });
       break;
     case 'roseIn':
-      if (G.eFx) rose.enchantVines(G.eFx.base, G.eFx.tip, G.eFx.cam, { hold: 0.78 });
+      if (G.eFx) {
+        rose.enchantVines(G.eFx.base, G.eFx.tip, G.eFx.cam, { hold: 0.78 });
+        // 光点从四周汇向刀身，脚下一圈光向内收拢
+        const mid = G.eFx.base.clone().lerp(G.eFx.tip, 0.5);
+        sparks.converge(mid, 90, { r: [2.2, 4.2], colors: PC.opal.concat(PC.rose, PC.gold), i: 4, size: 0.05, life: 1.0, k: 16 });
+        sparks.ring(stick.pose.root.clone().setY(0.06), 70, { r0: 3.2, speed: [-5.5, -4], colors: PC.rose.concat(PC.gold), i: 3.5, size: 0.06, life: [0.55, 0.7], lift: 0.2, drag: 0.6 });
+      }
       break;
     case 'eon': {
       // 蔷薇触到刀身：附魔
       G.eActive = true;
       G.eTimer = E_DURATION;
       G.eStage = 0;
-      enchant.grow();
-      const mid = J.hR.clone().addScaledVector(J.blade, SWORD.grip + SWORD.blade * 0.5);
+      setEnchant(true);
+      const mid = bladePoint(0.5);
+      sparks.burst(mid, 85, { speed: [3, 10], colors: PC.hot.concat(PC.rose, PC.gold, PC.opal), i: 4.5, size: [0.03, 0.08], life: [0.4, 0.9], stretch: 0.03, drag: 2.4 });
+      sparks.ring(stick.pose.root.clone().setY(0.08), 80, { speed: [6, 9], colors: PC.rose.concat(PC.gold), i: 4.5, size: 0.07, life: [0.5, 0.8], lift: 0.3 });
+      {
+        // 光流沿刀身螺旋而上
+        const b0 = J.hR.clone(), bd = J.blade.clone(), e0 = stick.edge.clone(), x0 = new V3().crossVectors(bd, e0);
+        for (const ph of [0, Math.PI]) {
+          const path = (u) => b0.clone().addScaledVector(bd, SWORD.grip + SWORD.blade * u).addScaledVector(e0, -SWORD.tipBack * u * u + Math.cos(u * 12 + ph) * 0.16).addScaledVector(x0, Math.sin(u * 12 + ph) * 0.16);
+          sparks.stream(path, 45, { speed: [1.6, 2.4], colors: PC.gold.concat(PC.hot, PC.opal), i: 5, size: 0.05, spreadT: 0.6, life: 1.2 });
+        }
+      }
       for (let i = 0; i < 60; i++) {
         const a = (i / 60) * Math.PI * 2;
         rose.emitPetal(J.hR.clone().addScaledVector(J.blade, rr(0.2, 1.5)), new V3(Math.cos(a) * rr(1.2, 3), rr(0.3, 2.2), Math.sin(a) * rr(1.2, 3)), { life: rr(1.2, 2.2), drag: 1.8 });
       }
       slash.ring(stick.pose.root, 3.4, '#ff5c86', 0.55);
-      slash.flash(mid, 3.6, '#ff8fb0', 0.35);
-      G.fxv.flash = 0.18;
+      slash.flash(mid, 2.2, '#ff8fb0', 0.3);
+      G.fxv.flash = 0.08;
       G.shake = Math.max(G.shake, 0.15);
       break;
     }
-    case 'charge':
+    case 'charge': {
       startCine(CINE, [3.6, 4.7]);
+      // 蓄力：光点从四面八方被吸进刀身
+      const tgt = bladePoint(0.55);
+      G.emitters.push({
+        until: G.time + 0.62,
+        fn: (dt) => {
+          tgt.copy(bladePoint(0.55));
+          sparks.converge(tgt, Math.ceil(170 * dt), { r: [2.5, 5], colors: PC.rose.concat(PC.hot, PC.opal), i: 4.5, size: 0.05, life: 0.9, k: 20, swirl: 1.5 });
+        },
+      });
+      sparks.ring(stick.pose.root.clone().setY(0.06), 60, { r0: 3.6, speed: [-6, -4.5], colors: PC.rose, i: 3.5, size: 0.06, life: [0.6, 0.75], drag: 0.5 });
       break;
+    }
     case 'sheathStart':
-      enchant.wither();
+      setEnchant(false);
+      // 收刀：光沿刀身流进鞘口
+      G.emitters.push({
+        until: G.time + 1.1,
+        fn: (dt) => {
+          const J2 = stick.J;
+          for (let k = 0; k < Math.ceil(70 * dt); k++) {
+            sparks.emit(bladePoint(rnd(), J2), J2.blade.clone().multiplyScalar(rr(1.5, 3)).add(rv(0.3)), { color: pick(PC.opal.concat(PC.rose)), i: 3.5, size: 0.04, life: rr(0.3, 0.5), stretch: 0.02, drag: 1 });
+          }
+          if (rnd() < 0.6) sparks.emit(J2.mouth, rv(0.8), { color: pick(PC.gold), i: 4, size: 0.05, life: 0.4, tw: 0.5 });
+        },
+      });
       break;
     case 'bigslash': {
       const c = J.chest.clone().setY(1.55);
@@ -336,8 +407,21 @@ function onEvent(ev) {
       G.hitstop = 0.16;
       G.shake = 0.55;
       slowmo(0.32, 1.1);
-      Object.assign(G.fxv, { line: 1, flash: 0.9, split: 0.035, aberr: 0.03 });
+      Object.assign(G.fxv, { line: 1, flash: 0.7, split: 0.035, aberr: 0.03 });
       rose.storm(camera, -1, { count: 560, roses: 28 });
+      {
+        // 横贯画面的光痕：一条条高速光线沿斩击方向掠过
+        const fwd = camera.getWorldDirection(new V3()), right = new V3().crossVectors(fwd, new V3(0, 1, 0)).normalize();
+        for (let j = 0; j < 240; j++) {
+          const d = rr(3, 15), hw = d * Math.tan((camera.fov * Math.PI) / 360) * camera.aspect;
+          const q = camera.position.clone().addScaledVector(fwd, d).addScaledVector(right, rr(-1.3, 1.3) * hw);
+          q.y = 1.55 + rr(-0.35, 0.35) * (0.4 + d / 15);
+          sparks.emit(q, right.clone().multiplyScalar(-rr(18, 42)).add(rv(0.6)), { color: pick(PC.hot.concat(PC.rose)), i: rr(2, 3.6), size: rr(0.018, 0.04), life: rr(0.18, 0.42), stretch: 0.025, drag: 2.2 });
+        }
+        const sc = slime.center.clone().add(slime.group.position);
+        sparks.burst(sc, 130, { speed: [4, 15], colors: PC.hot.concat(PC.rose, PC.gold), i: 4, size: [0.03, 0.08], life: [0.4, 1.0], stretch: 0.035, drag: 2.4, g: 2 });
+        sparks.ring(stick.pose.root.clone().setY(0.08), 90, { speed: [10, 16], colors: PC.rose.concat(PC.hot), i: 3.5, size: 0.07, life: [0.5, 0.8], lift: 0.4 });
+      }
       G.bindGrp = rose.bind({ center: slime.center, offset: slime.group.position.clone(), radius: slime.radius, height: slime.height, radiusAt: (y, a) => slime.radiusAt(y, a) }, camera, { count: 8 });
       slime.setBound(true);
       break;
@@ -352,6 +436,12 @@ function onEvent(ev) {
       G.shake = 0.3;
       slash.flash(slime.center.clone(), 5, '#ffc2d4', 0.4);
       rose.storm(camera, -1, { count: 160, roses: 0 });
+      {
+        const sc = slime.center.clone().add(slime.group.position);
+        sparks.burst(J.mouth, 50, { speed: [2, 6], colors: PC.gold.concat(PC.hot), i: 6, size: [0.03, 0.06], life: [0.25, 0.5], stretch: 0.03, drag: 3 });
+        sparks.burst(sc, 150, { speed: [3, 13], colors: PC.hot.concat(PC.rose, PC.gold, PC.opal), i: 4, size: [0.03, 0.08], life: [0.6, 1.3], stretch: 0.03, drag: 1.8, delay: 0 });
+        sparks.ring(sc.clone().setY(0.1), 120, { speed: [8, 13], colors: PC.rose.concat(PC.gold), i: 4.5, size: 0.07, life: [0.5, 0.9], lift: 0.5 });
+      }
       G.eActive = false;
       G.eCd = E_CD;
       G.eStage = 0;
@@ -379,6 +469,7 @@ function arcFor(kind, e) {
       break;
     case 'thrust':
       slash.flash(J.tip, 2.4, e ? '#ff9ab4' : '#dfe6ff', 0.22);
+      sparks.burst(J.tip, 60, { dir: f, spread: 0.35, speed: [8, 17], colors: e ? PC.hot.concat(PC.rose) : PC.steel, i: 5, size: [0.03, 0.06], life: [0.25, 0.5], stretch: 0.04, drag: 3 });
       slash.ring(sc, 3.2, e ? '#ff5c86' : '#9fb4ff', 0.4);
       break;
     case 'pass':
@@ -540,6 +631,15 @@ function updateUI(rdt) {
 /* ---------------- 主循环 ---------------- */
 const cur = { base: new V3(), tip: new V3() };
 let wasIn = false;
+const prevTip = new V3();
+function dashStreaks(dt) {
+  // 突进时身后留下一串光痕，沿着冲刺的弧线
+  const J = stick.J, v = stick.pose.root.clone().sub(G.prevRoot).divideScalar(Math.max(dt, 1e-3));
+  for (let k = 0; k < Math.ceil(110 * dt); k++) {
+    const p = J.pelvis.clone().lerp(J.chest, rnd()).add(rv(0.25));
+    sparks.emit(p, v.clone().multiplyScalar(-rr(0.05, 0.25)).add(rv(0.4)), { color: pick(PC.hot.concat(PC.rose)), i: 4, size: rr(0.03, 0.06), life: rr(0.25, 0.45), stretch: 0.05, drag: 2 });
+  }
+}
 function inTrail(t) {
   const w = stick.clip?.spec.trail;
   if (!w) return false;
@@ -571,6 +671,12 @@ function step(rdt) {
         if (!wasIn) slash.trail.cut();
         stick.bladeSample(tk, cur);
         slash.trail.push(cur.base, cur.tip, G.time + (dt * k) / n);
+        // 刀尖甩出的碎光 + 刀身上的光尘
+        const e = G.eActive || stick.current === 'ea1' || stick.current === 'ea2';
+        const tv = wasIn ? cur.tip.clone().sub(prevTip).divideScalar(dt / n) : new V3();
+        sparks.emit(cur.tip, tv.multiplyScalar(0.14).add(rv(0.9)), { color: pick(e ? PC.hot.concat(PC.rose, PC.gold) : PC.steel), i: 4.5, size: rr(0.03, 0.06), life: rr(0.25, 0.5), stretch: 0.02, drag: 3 });
+        if (k % 2 === 0) sparks.emit(cur.base.clone().lerp(cur.tip, rnd()), rv(0.5), { color: pick(e ? PC.opal.concat(PC.rose) : PC.steel), i: 2.6, size: 0.035, life: rr(0.35, 0.6), tw: 0.5, drag: 2 });
+        prevTip.copy(cur.tip);
       }
       wasIn = inn;
     }
@@ -590,17 +696,34 @@ function step(rdt) {
       G.eActive = false;
       G.eCd = E_CD;
       G.eStage = 0;
-      enchant.wither();
+      setEnchant(false);
       if (!stick.busy) play('calm', { dur: 0.45, stance: 'guard', keys: [{ t: 0.45, idle: 'guard' }] });
       else stick.stance = 'guard';
     }
   }
   if (!G.eActive) G.eCd = Math.max(0, G.eCd - dt);
-  stick.glow = lerp(stick.glow, G.eActive ? 1 : 0, 1 - Math.exp(-rdt * 6));
-  if (G.eActive && dt > 0) rose.aura(stick.J.hR.clone().addScaledVector(stick.J.blade, 0.3), stick.J.tip, dt, stick.busy ? 55 : 22);
+  enchant.level += (enchant.target - enchant.level) * (1 - Math.exp(-rdt * (enchant.target > enchant.level ? 5 : 2.2)));
+  stick.glow = enchant.level;
+  for (const m of enchant.inlay) m.emissiveIntensity = 0.35 + enchant.level * (4.2 + 1.8 * Math.sin(G.real * 5));
+  if (enchant.blade) enchant.blade.emissiveIntensity = 0.12 + enchant.level * 0.55;
+  if (dt > 0) {
+    for (const em of G.emitters) em.fn(dt);
+    G.emitters = G.emitters.filter((em) => em.until > G.time);
+    if (enchant.level > 0.05) {
+      // 附魔中：刀身不断升起光点
+      G.moteAcc = (G.moteAcc || 0) + dt * 45 * enchant.level;
+      while (G.moteAcc > 1) {
+        G.moteAcc -= 1;
+        sparks.emit(bladePoint(rnd()), new V3(rr(-0.25, 0.25), rr(0.3, 0.9), rr(-0.25, 0.25)), { color: pick(PC.opal.concat(PC.rose, PC.gold)), i: 3.2, size: rr(0.03, 0.055), life: rr(0.6, 1.2), tw: 0.6, drag: 1.2 });
+      }
+    }
+  }
+  G.prevRoot.copy(stick.pose.root);
+  if (G.eActive && dt > 0) rose.aura(stick.J.hR.clone().addScaledVector(stick.J.blade, 0.3), stick.J.tip, dt, stick.busy ? 28 : 8);
   slime.update(dt);
   rose.update(dt);
   slash.update(dt);
+  sparks.update(dt);
   // 画面特效
   const fx = G.fxv;
   const cineTau = G.cine && G.cine.keys === CINE ? G.time - G.cine.t0 : -1;
@@ -690,7 +813,16 @@ canvas.addEventListener('dblclick', () => {
 /* ---------------- 启动 ---------------- */
 (async () => {
   try {
-    await slime.load(await loadMochiBuffer());
+    const [mochiBuf, moonBuf] = await Promise.all([loadAsset('mochi'), loadAsset('moonrose')]);
+    await slime.load(mochiBuf);
+    try {
+      const w = await loadMoonrose(moonBuf);
+      stick.setWeapon(w.sword, w.sheath);
+      enchant.inlay = w.inlay;
+      enchant.blade = w.bladeMat;
+    } catch (err) {
+      console.warn('月下蔷薇模型加载失败，改用内置太刀', err);
+    }
     G.ready = true;
     $('#loading').hidden = true;
   } catch (err) {
@@ -702,7 +834,7 @@ requestAnimationFrame(frame);
 
 // 调试 / 自动测试用
 window.__fight = {
-  G, stick, slime, rose, slash, camera, press, render,
+  G, stick, slime, rose, slash, sparks, enchant, camera, press, render,
   pause(b = true) {
     G.paused = b;
   },
