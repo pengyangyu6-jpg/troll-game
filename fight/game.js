@@ -1,6 +1,6 @@
 /*
  * game.js — 蔷薇剑士 vs 莓莓糰子
- *   J / 鼠标左键 / 普攻按钮：普攻（三连）
+ *   J / 鼠标左键 / 普攻按钮：普攻（四连，收尾甩刀）
  *   E：蔷薇刃 —— 八方蔷薇从画面外伸来缠上刀身，刀被附魔；之后的普攻变为「蔷薇连斩」两段（第二段为终结技）
  */
 import * as THREE from 'three';
@@ -139,7 +139,7 @@ scene.add(rim);
 const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 });
 const composer = new EffectComposer(renderer, rt);
 composer.addPass(new RenderPass(scene, camera));
-const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.75, 0.4, 2.2);
+const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.62, 0.12, 2.2); // 半径小一些：光晕集中在发光物附近，不会整屏发雾
 composer.addPass(bloom);
 const screen = new ShaderPass(ScreenShader);
 composer.addPass(screen);
@@ -201,10 +201,14 @@ const after = (sec, fn) => G.timers.push({ t: G.time + sec, fn });
 function play(name, spec = ACTIONS[name]) {
   stick.play(spec);
   stick.current = name;
+  (G.log ||= []).push(name + '@' + G.time.toFixed(2));
+  if (G.log.length > 30) G.log.shift();
   slash.trail.cut();
-  const eMode = G.eActive || name === 'ea1' || name === 'ea2';
+  const eMode = G.eActive || name === 'ea1' || name === 'ea2' || name === 'ecast' || name === 'eflourish';
   if (eMode) slash.trail.style('#fff3f6', '#ff2d5f', 2.6, 0.22);
   else slash.trail.style('#ffffff', '#b9c8ff', 2.7, 0.18);
+  stick.ghostColor.set(eMode ? '#ff4f80' : '#7f9cff');
+  G.zanshinAt = 0;
 }
 function canAct() {
   return G.ready && !G.locked;
@@ -238,9 +242,9 @@ function startAttack() {
     }
     return;
   }
-  const chained = stick.busy || G.time - G.lastNormalEnd < 0.55;
-  if (!chained || G.combo > 2) G.combo = 0;
-  play(['n1', 'n2', 'n3'][G.combo]);
+  const chained = ['n1', 'n2', 'n3'].includes(stick.current) && (stick.busy || G.time - G.lastNormalEnd < 0.55);
+  if (!chained || G.combo > 3) G.combo = 0;
+  play(['n1', 'n2', 'n3', 'n4'][G.combo]);
   G.combo++;
 }
 function startE() {
@@ -309,7 +313,7 @@ function onEvent(ev) {
       dealDamage(ev.dmg, ev.kind === 'e' ? 'e' : 'n', ev.power, { lift: ev.lift, push: ev.push, at: p.clone().add(new V3(0, 0.6, 0)) });
       G.hitstop = ev.kind === 'e' ? 0.085 : 0.06;
       G.shake = Math.max(G.shake, 0.12 + 0.12 * ev.power);
-      slash.flash(p, ev.kind === 'e' ? 3.2 : 2.2, ev.kind === 'e' ? '#ff9ab4' : '#e8eeff');
+      slash.flash(p, ev.kind === 'e' ? 2.6 : 1.5, ev.kind === 'e' ? '#ff9ab4' : '#e8eeff', 0.16, ev.kind === 'e' ? 1.8 : 1.25);
       arcFor(ev.arc, ev.kind === 'e');
       {
         const e = ev.kind === 'e' || eMode, dirS = slime.center.clone().add(slime.group.position).sub(stick.pose.root).setY(0).normalize();
@@ -447,6 +451,27 @@ function onEvent(ev) {
       G.eStage = 0;
       break;
     }
+    case 'land': {
+      const e = G.eActive;
+      sparks.ring(ev.pos.clone().setY(0.06), 30, { speed: [2.5, 4.5], colors: e ? PC.rose.concat(PC.gold) : ['#f3d9d2', '#ffffff', '#d7e4ff'], i: e ? 3 : 1.6, size: 0.05, life: [0.3, 0.5], lift: 0.4 });
+      slash.ring(ev.pos, 1.4, e ? '#ff8fab' : '#e9d6d0', 0.3);
+      G.shake = Math.max(G.shake, 0.08);
+      break;
+    }
+    case 'step':
+      sparks.burst(ev.pos.clone().setY(0.05), 5, { speed: [0.4, 1.2], flat: 0.3, colors: G.eActive ? PC.rose : ['#f1dcd6', '#ffffff'], i: G.eActive ? 2.2 : 1.2, size: 0.04, life: [0.25, 0.4], drag: 3 });
+      break;
+    case 'flick': {
+      // 甩刀：刀身上的光沿甩动方向洒出去
+      const e = G.eActive, J2 = stick.J, dir = J2.blade.clone().multiplyScalar(0.4).add(rightDir()).normalize();
+      for (let k = 0; k < 36; k++) sparks.emit(bladePoint(rnd()), dir.clone().multiplyScalar(rr(3, 7)).add(rv(0.8)), { color: pick(e ? PC.rose.concat(PC.gold) : PC.steel), i: 3.5, size: rr(0.03, 0.05), life: rr(0.3, 0.6), stretch: 0.03, drag: 3, g: 4 });
+      for (let k = 0; k < 8; k++) rose.emitPetal(bladePoint(rnd()), dir.clone().multiplyScalar(rr(2, 4)).add(rv(0.6)), { life: rr(0.8, 1.4), drag: 2 });
+      break;
+    }
+    case 'draw':
+      sparks.burst(J.mouth, 40, { speed: [2, 6], colors: PC.steel.concat(PC.gold), i: 4, size: [0.03, 0.06], life: [0.25, 0.5], stretch: 0.03, drag: 3 });
+      sparks.ring(J.mouth, 24, { normal: J.sDir, speed: [3, 5], colors: PC.steel, i: 3, size: 0.04, life: [0.2, 0.35] });
+      break;
     case 'end':
       onActionEnd();
       break;
@@ -484,7 +509,10 @@ function arcFor(kind, e) {
 function onActionEnd() {
   const name = stick.current;
   G.idleSince = G.time;
-  if (['n1', 'n2', 'n3'].includes(name)) G.lastNormalEnd = G.time;
+  if (['n1', 'n2', 'n3', 'n4'].includes(name)) {
+    G.lastNormalEnd = G.time;
+    if (!G.queue && !G.eActive) G.zanshinAt = G.time + (name === 'n4' ? 0.05 : 0.42);
+  }
   if (name === 'ea1') G.eStageT = G.time;
   if (name === 'ea2') {
     G.locked = false;
@@ -685,9 +713,16 @@ function step(rdt) {
   const evs = stick.update(dt);
   for (const ev of evs) onEvent(ev);
   for (const t of due) t.fn();
-  // 闲置太久就回到原位
-  if (!stick.busy && !G.locked && G.time - G.idleSince > 0.5) {
-    if (stick.stance !== 'sheathed' && stick.pose.root.distanceTo(HOME) > 0.6 && !G.queue) play('retreat', retreatSpec(stick.pose.root, HOME, stick.stance));
+  // 衔接：连击停手后甩刀残心 → 回到原位；站久了转一下刀
+  if (!stick.busy && !G.locked && !G.queue) {
+    if (G.zanshinAt && G.time >= G.zanshinAt && stick.stance === 'guard') {
+      G.zanshinAt = 0;
+      play('chiburi');
+    } else if (!G.zanshinAt && G.time - G.idleSince > 0.5 && stick.stance !== 'sheathed' && stick.pose.root.distanceTo(HOME) > 0.6) {
+      play('retreat', retreatSpec(stick.pose.root, HOME, stick.stance));
+    } else if (G.time - G.idleSince > 7 && stick.stance !== 'sheathed' && stick.pose.root.distanceTo(HOME) < 0.6) {
+      play(stick.stance === 'eguard' ? 'eflourish' : 'flourish');
+    }
   }
   // E 状态
   if (G.eActive && !G.locked) {
@@ -697,7 +732,7 @@ function step(rdt) {
       G.eCd = E_CD;
       G.eStage = 0;
       setEnchant(false);
-      if (!stick.busy) play('calm', { dur: 0.45, stance: 'guard', keys: [{ t: 0.45, idle: 'guard' }] });
+      if (!stick.busy || stick.clip.spec.cancel !== undefined) play('calm');
       else stick.stance = 'guard';
     }
   }
@@ -834,7 +869,7 @@ requestAnimationFrame(frame);
 
 // 调试 / 自动测试用
 window.__fight = {
-  G, stick, slime, rose, slash, sparks, enchant, camera, press, render,
+  G, stick, slime, rose, slash, sparks, enchant, camera, press, render, bloom, screen,
   pause(b = true) {
     G.paused = b;
   },

@@ -20,6 +20,7 @@ export class Slime {
     this.kb = new THREE.Vector3(); // 击退偏移
     this.kbv = new THREE.Vector3();
     this.lift = { y: 0, v: 0 };
+    this.tilt = { x: 0, z: 0, vx: 0, vz: 0 }; // 受击后仰的摇摆
     this.bound = 0;
     this.time = 0;
     this.center = new THREE.Vector3(0, 1.6, 0);
@@ -121,6 +122,10 @@ export class Slime {
     this.hp -= dmg;
     this.flash = Math.min(1.2, this.flash + 0.7 + power * 0.2);
     this.sq.v -= 2.4 * power;
+    // 顶部朝远离攻击者的方向仰倒，再弹回
+    const tp = (this.bound ? 0.35 : 1) * power;
+    this.tilt.vx += dir.z * 2.6 * tp;
+    this.tilt.vz -= dir.x * 2.6 * tp;
     if (!this.bound) {
       this.kbv.addScaledVector(dir, (opts.push ? 6 : 2.2) * power);
       if (opts.lift) this.lift.v += 4.5 * power;
@@ -160,6 +165,12 @@ export class Slime {
       this.lift.y = 0;
       this.lift.v = 0;
     }
+    const tk = 90, tc = 7;
+    this.tilt.vx += (-tk * this.tilt.x - tc * this.tilt.vx) * dt;
+    this.tilt.vz += (-tk * this.tilt.z - tc * this.tilt.vz) * dt;
+    this.tilt.x = clamp(this.tilt.x + this.tilt.vx * dt, -0.35, 0.35);
+    this.tilt.z = clamp(this.tilt.z + this.tilt.vz * dt, -0.35, 0.35);
+    this.body.rotation.set(this.tilt.x, 0, this.tilt.z);
     const tremble = this.bound ? 0.012 * Math.sin(this.time * 47) + 0.008 * Math.sin(this.time * 31) : 0;
     const s = clamp(this.sq.x, -0.3, 0.3);
     this.body.scale.set(this.scale * (1 - s * 0.55 + tremble), this.scale * (1 + s), this.scale * (1 - s * 0.55 - tremble));
@@ -167,6 +178,7 @@ export class Slime {
     // 闪白
     this.flash = Math.max(0, this.flash - dt * 5);
     const f = this.flash * this.flash;
-    for (const m of this.materials || []) m.emissive.setRGB(f * 1.2, f * 0.95, f * 1.0);
+    // 闪白保持在泛光阈值以下，避免整屏发雾
+    for (const m of this.materials || []) m.emissive.setRGB(f * 0.5, f * 0.4, f * 0.43);
   }
 }

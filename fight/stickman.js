@@ -4,6 +4,8 @@
  * 动作用关键帧描述：根（脚底中心）的世界位置与朝向、躯干弯曲，
  * 以及“根坐标系”里的右手位置 / 刀身方向 / 左手 / 双脚位置。
  * 手臂和腿用两骨 IK 求解，所以只需关心刀在哪里、指向哪里。
+ * 在关键帧之上叠加程序化的二次动作：脚步落地后钉住不滑、移动时自动迈步，
+ * 加减速带出身体前倾 / 后仰，落地下沉回弹，空着的左手有跟随摆动，快动作留残影。
  * 作者坐标 [右, 上, 前]；内部转成 three.js 局部坐标 (x=右, y=上, z=后)。
  */
 import * as THREE from 'three';
@@ -12,6 +14,10 @@ const V3 = THREE.Vector3;
 const UP = new V3(0, 1, 0);
 const DEG = Math.PI / 180;
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
+const smoothF = (a, b, x) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
 
 export const DIM = { spine: 1.0, neck: 0.15, head: 0.27, shW: 0.2, shDrop: 0.08, upper: 0.72, fore: 0.7, hipW: 0.14, thigh: 0.82, shin: 0.8, limbR: 0.072, torsoR: 0.092 };
 // 尺寸按「月下蔷薇」模型（weapon.js，缩放 0.555）：右手到刀身根部 0.22，刀身 1.55，刀尖向刀背弯约 0.29
@@ -240,6 +246,13 @@ export class Stickman {
     this.edge = new V3(0, -1, 0);
     this.prevTip = null;
     this.glow = 0;
+    this.sec = { lean: 0, side: 0, land: 0, landV: 0, prevRoot: null, prevVel: new V3(), prevYaw: 0, wasAir: false, airTime: 0 };
+    this.feet = { L: { pos: null, from: new V3(), t: 1, dur: 0.1, h: 0, step: false, dist: 0 }, R: { pos: null, from: new V3(), t: 1, dur: 0.1, h: 0, step: false, dist: 0 } };
+    this.footW = { L: new V3(), R: new V3() };
+    this.lh = { pos: null, vel: new V3() };
+    this.disp = clonePose(this.pose);
+    this.ghostT = 0;
+    this.ghostColor = new THREE.Color('#ff4f80');
     this.build();
     this.update(0);
   }
@@ -258,6 +271,24 @@ export class Stickman {
     this.segs = SEGS.map(([a, b, rk]) => ({ a, b, r: DIM[rk || 'limbR'], m: add(cyl) }));
     this.balls = BALLS.map(([k, s]) => ({ k, r: DIM.limbR * (s || 1), m: add(ball) }));
     this.headM = add(ball);
+
+    // 残影：用两组实例化网格画出最近几帧的身形，叠加发光后逐渐淡出
+    const GN = 10;
+    this.ghostMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+    this.ghostSeg = new THREE.InstancedMesh(cyl, this.ghostMat, SEGS.length * GN);
+    this.ghostBall = new THREE.InstancedMesh(ball, this.ghostMat, (BALLS.length + 1) * GN);
+    const Z = new THREE.Matrix4().makeScale(0, 0, 0), K = new THREE.Color(0, 0, 0);
+    for (const im of [this.ghostSeg, this.ghostBall]) {
+      for (let i = 0; i < im.count; i++) {
+        im.setMatrixAt(i, Z);
+        im.setColorAt(i, K);
+      }
+      im.frustumCulled = false;
+      im.renderOrder = 4;
+      this.group.add(im);
+    }
+    this.ghosts = Array.from({ length: GN }, () => ({ age: 9, life: 0.3, color: new THREE.Color() }));
+    this.ghostNext = 0;
 
     // 太刀
     const sword = new THREE.Group();
@@ -343,6 +374,9 @@ export class Stickman {
     out.pelvisH += 0.018 * b;
     out.lean += 0.012 * b;
     out.rHand.y += 0.02 * Math.sin(clock * 2.1 + 0.6);
+    // 缓慢的重心转移
+    out.side += 0.035 * Math.sin(clock * 0.8);
+    out.twist += 0.05 * Math.sin(clock * 0.55 + 1);
     return out;
   }
   /** 计算时刻 t 的姿势（不改变状态） */
@@ -361,7 +395,7 @@ export class Stickman {
   }
 
   /** 正向求解骨架，写入 this.J（或给定对象） */
-  solve(p, J = this.J) {
+  solve(p, J = this.J, ov = null) {
     const qy = new THREE.Quaternion().setFromAxisAngle(UP, p.yaw);
     const toW = (v, out) => out.copy(v).applyQuaternion(qy).add(p.root);
     const dirW = (v, out) => out.copy(v).applyQuaternion(qy);
@@ -402,11 +436,25 @@ export class Stickman {
     const lT = toW(p.lHand, new V3());
     if (p.lGrip > 0.001) lT.lerp(J.hR.clone().addScaledVector(J.blade, -SWORD.lGrip), clamp(p.lGrip, 0, 1));
     if (p.lMouth > 0.001) lT.lerp(J.mouth.clone().addScaledVector(J.sDir, 0.05), clamp(p.lMouth, 0, 1));
+    if (ov && ov.live) {
+      // 空着的左手：弹簧跟随，挥刀时会甩出去再回来
+      const LH = this.lh, free = p.lGrip < 0.5 && p.lMouth < 0.5;
+      if (!LH.pos || !free || !(ov.dt > 0)) {
+        LH.pos = (LH.pos || new V3()).copy(lT);
+        LH.vel.set(0, 0, 0);
+      } else {
+        const dt = Math.min(ov.dt, 1 / 30);
+        LH.vel.addScaledVector(lT.clone().sub(LH.pos), 300 * dt).multiplyScalar(Math.max(0, 1 - 24 * dt));
+        LH.pos.addScaledVector(LH.vel, dt);
+        if (LH.pos.distanceTo(lT) > 0.45) LH.pos.copy(lT).addScaledVector(LH.pos.clone().sub(lT).normalize(), 0.45);
+        lT.copy(LH.pos);
+      }
+    }
     ik(J.shL, lT, DIM.upper, DIM.fore, dirW(new V3(-0.75, -0.45, 0.25), new V3()), J.elL, J.hL);
 
     // 腿
-    const fL = toW(p.lFoot, new V3()).add(v.set(0, 0.07, 0));
-    const fR = toW(p.rFoot, new V3()).add(v.set(0, 0.07, 0));
+    const fL = (ov && ov.feetW ? ov.feetW.L.clone() : toW(p.lFoot, new V3())).add(v.set(0, 0.07, 0));
+    const fR = (ov && ov.feetW ? ov.feetW.R.clone() : toW(p.rFoot, new V3())).add(v.set(0, 0.07, 0));
     ik(J.hipL, fL, DIM.thigh, DIM.shin, dirW(new V3(-0.18, 0.1, -1), new V3()), J.knL, J.anL);
     ik(J.hipR, fR, DIM.thigh, DIM.shin, dirW(new V3(0.18, 0.1, -1), new V3()), J.knR, J.anR);
     J.toeL.copy(J.anL).add(dirW(new V3(-0.05, -0.05, -0.24), v));
@@ -439,9 +487,133 @@ export class Stickman {
     this.poseAt(this.t, this.tmp);
     for (const k of NUM) this.pose[k] = this.tmp[k];
     for (const k of VEC) this.pose[k].copy(this.tmp[k]);
-    this.solve(this.pose);
+    // 显示用姿势 = 关键帧姿势 + 二次动作（不写回 this.pose，避免累积到下一个动作）
+    const D = this.disp;
+    for (const k of NUM) D[k] = this.pose[k];
+    for (const k of VEC) D[k].copy(this.pose[k]);
+    this.secondary(D, dt, events);
+    this.solve(D, this.J, { live: true, dt, feetW: this.footW });
     this.applyMeshes(dt);
+    this.updateGhosts(dt);
     return events;
+  }
+
+  secondary(P, dt, events) {
+    const s = this.sec, r = P.root;
+    if (!s.prevRoot) {
+      s.prevRoot = r.clone();
+      s.prevYaw = P.yaw;
+    }
+    let vel = new V3(), yawRate = 0;
+    if (dt > 0) {
+      vel = r.clone().sub(s.prevRoot).divideScalar(dt);
+      const acc = vel.clone().sub(s.prevVel).divideScalar(dt);
+      yawRate = Math.abs(P.yaw - s.prevYaw) / dt;
+      s.prevVel.copy(vel);
+      s.prevRoot.copy(r);
+      s.prevYaw = P.yaw;
+      // 加速前倾、减速后仰，侧向加速时向那一侧倾
+      const fwd = new V3(-Math.sin(P.yaw), 0, -Math.cos(P.yaw)), right = new V3(-fwd.z, 0, fwd.x);
+      const k = 1 - Math.exp(-dt * 13);
+      s.lean += (clamp(acc.dot(fwd) * 0.0035, -0.26, 0.26) - s.lean) * k;
+      s.side += (clamp(acc.dot(right) * 0.0028, -0.16, 0.16) - s.side) * k;
+      // 落地下沉
+      const air = r.y > 0.08;
+      if (!air && s.wasAir && s.airTime > 0.1) {
+        s.landV -= 1.4 + Math.min(1.8, Math.max(0, -vel.y) * 0.22);
+        events.push({ type: 'land', pos: r.clone().setY(0) });
+      }
+      s.airTime = air ? s.airTime + dt : 0;
+      s.wasAir = air;
+      s.landV += (-170 * s.land - 15 * s.landV) * dt;
+      s.land += s.landV * dt;
+    }
+    P.lean += s.lean;
+    P.side += s.side;
+    P.pelvisH += clamp(s.land, -0.26, 0.05);
+    this.plantFeet(P, dt, events, vel, yawRate);
+  }
+
+  /** 脚步：着地时钉在地面，偏离理想站位太多就迈一步；高速冲刺、旋转或腾空时直接跟随 */
+  plantFeet(P, dt, events, vel, yawRate) {
+    const qy = new THREE.Quaternion().setFromAxisAngle(UP, P.yaw);
+    const fast = Math.hypot(vel.x, vel.z) > 7.5 || yawRate > 7 || P.root.y > 0.08;
+    for (const [key, local, other] of [['L', P.lFoot, 'R'], ['R', P.rFoot, 'L']]) {
+      const f = this.feet[key], o = this.feet[other];
+      const tgt = L([local.x, local.y, -local.z]).applyQuaternion(qy).add(P.root);
+      if (!f.pos) f.pos = tgt.clone();
+      if (!(dt > 0)) {
+        this.footW[key].copy(f.pos);
+        continue;
+      }
+      if (fast || local.y > 0.06) {
+        f.step = false;
+        f.pos.lerp(tgt, 1 - Math.exp(-dt * 32));
+      } else if (f.step) {
+        f.t += dt / f.dur;
+        const u = Math.min(1, f.t), e = u * u * (3 - 2 * u);
+        f.pos.lerpVectors(f.from, tgt, e);
+        f.pos.y = tgt.y + f.h * Math.sin(Math.PI * u);
+        if (u >= 1) {
+          f.step = false;
+          f.pos.copy(tgt);
+          if (f.dist > 0.5) events.push({ type: 'step', pos: tgt.clone() });
+        }
+      } else {
+        f.pos.y = Math.max(0, f.pos.y - dt * 4);
+        const d = Math.hypot(tgt.x - f.pos.x, tgt.z - f.pos.z);
+        if (d > 0.24 && (!o.step || d > 0.7)) {
+          f.step = true;
+          f.t = 0;
+          f.from.copy(f.pos);
+          f.dist = d;
+          f.dur = clamp(0.06 + d * 0.07, 0.08, 0.2);
+          f.h = Math.min(0.3, 0.05 + d * 0.16);
+        }
+      }
+      this.footW[key].copy(f.pos);
+    }
+  }
+
+  /** 残影 */
+  emitGhost(life = 0.3) {
+    const g = this.ghosts[this.ghostNext], slot = this.ghostNext;
+    this.ghostNext = (this.ghostNext + 1) % this.ghosts.length;
+    g.age = 0;
+    g.life = life;
+    g.color.copy(this.ghostColor);
+    const m = new THREE.Matrix4(), ns = SEGS.length, nb = BALLS.length + 1;
+    this.segs.forEach((sg, i) => this.ghostSeg.setMatrixAt(slot * ns + i, m.compose(sg.m.position, sg.m.quaternion, sg.m.scale)));
+    this.balls.forEach((b, i) => this.ghostBall.setMatrixAt(slot * nb + i, m.compose(b.m.position, b.m.quaternion, b.m.scale)));
+    this.ghostBall.setMatrixAt(slot * nb + nb - 1, m.compose(this.headM.position, this.headM.quaternion, this.headM.scale));
+    this.ghostSeg.instanceMatrix.needsUpdate = true;
+    this.ghostBall.instanceMatrix.needsUpdate = true;
+  }
+  updateGhosts(dt) {
+    const w = this.clip?.spec.ghost;
+    if (w && dt > 0 && w.some(([a, b]) => this.t >= a && this.t <= b)) {
+      this.ghostT -= dt;
+      if (this.ghostT <= 0) {
+        this.emitGhost();
+        this.ghostT = 0.034;
+      }
+    }
+    const ns = SEGS.length, nb = BALLS.length + 1, c = new THREE.Color();
+    let any = false;
+    this.ghosts.forEach((g, slot) => {
+      if (g.age > g.life + 0.05) return;
+      g.age += dt;
+      // 刚生成时与本体重合，先隐藏一小会儿，等身体移开后才显出残影
+      const f = clamp(1 - g.age / g.life, 0, 1) * smoothF(0.03, 0.08, g.age);
+      c.copy(g.color).multiplyScalar(f * f * 0.42);
+      for (let i = 0; i < ns; i++) this.ghostSeg.setColorAt(slot * ns + i, c);
+      for (let i = 0; i < nb; i++) this.ghostBall.setColorAt(slot * nb + i, c);
+      any = true;
+    });
+    if (any) {
+      this.ghostSeg.instanceColor.needsUpdate = true;
+      this.ghostBall.instanceColor.needsUpdate = true;
+    }
   }
 
   applyMeshes(dt) {
@@ -504,57 +676,114 @@ export class Stickman {
 /* ------------------------------------------------------------------ */
 const BL = SWORD.blade;
 export const ACTIONS = {
-  // —— 普通三连 ——
+  // —— 普通四连：踏步横斩 → 上挑 → 回旋斩 → 蓄力突刺 ——
   n1: {
-    dur: 0.62, trail: [[0.08, 0.34]], cancel: 0.24, keepOut: 3.4,
+    dur: 0.6, trail: [[0.08, 0.33]], cancel: 0.25, keepOut: 3.4, ghost: [[0.1, 0.22]],
     events: [{ t: 0.205, type: 'hit', dmg: 1240, power: 0.6, kind: 'n', arc: 'h' }],
     keys: [
-      { t: 0.09, rel: [0, 0, 0.5], yaw: 'face', pelvisH: 1.3, lean: 0.25, twist: -0.75, rHand: [0.8, 1.72, -0.12], blade: [0.62, 0.35, -0.72], lGrip: 0, lHand: [-0.45, 1.45, 0.45], rFoot: [0.3, 0, 0.45], lFoot: [-0.3, 0, -0.4] },
-      { t: 0.17, rel: [0, 0, 1.9], rHand: [0.6, 1.62, 0.72], blade: [0.6, 0.12, 1], twist: -0.25, lean: 0.32, ease: 'in2' },
-      { t: 0.23, rel: [0, 0, 2.6], rHand: [-0.2, 1.55, 0.98], blade: [-0.5, 0.02, 1], twist: 0.35, rFoot: [0.3, 0, 0.72], lFoot: [-0.35, 0, -0.66], pelvisH: 1.2, ease: 'lin' },
-      { t: 0.32, rHand: [-0.85, 1.42, 0.32], blade: [-1, -0.08, -0.15], twist: 0.85, lHand: [-0.6, 1.25, -0.4], ease: 'out' },
-      { t: 0.62, idle: 'guard' },
+      { t: 0.08, rel: [0, 0, -0.12], yaw: 'face', pelvisH: 1.27, lean: -0.04, twist: -0.85, rHand: [0.75, 1.75, -0.22], blade: [0.55, 0.45, -0.7], lGrip: 0, lHand: [-0.3, 1.55, 0.55], rFoot: [0.32, 0, 0.42], lFoot: [-0.34, 0, -0.42] },
+      { t: 0.16, rel: [0, 0, 1.6], lean: 0.36, twist: -0.35, rHand: [0.62, 1.62, 0.66], blade: [0.65, 0.12, 1], ease: 'in2' },
+      { t: 0.215, rel: [0, 0, 2.5], rHand: [-0.15, 1.52, 1.0], blade: [-0.45, 0.0, 1], twist: 0.3, pelvisH: 1.16, rFoot: [0.3, 0, 0.76], lFoot: [-0.36, 0, -0.7], ease: 'lin' },
+      { t: 0.3, rHand: [-0.9, 1.38, 0.25], blade: [-1, -0.12, -0.2], twist: 0.92, lean: 0.3, lHand: [0.15, 1.3, -0.5], ease: 'out' },
+      { t: 0.42, rHand: [-0.78, 1.42, 0.36], blade: [-0.95, -0.05, -0.05], twist: 0.74, lean: 0.22, ease: 'soft' },
+      { t: 0.6, idle: 'guard' },
     ],
   },
   n2: {
-    dur: 0.72, trail: [[0.1, 0.36]], cancel: 0.27, keepOut: 3.4,
-    events: [{ t: 0.235, type: 'hit', dmg: 1385, power: 0.8, kind: 'n', lift: 1, arc: 'up' }],
+    dur: 0.66, trail: [[0.1, 0.35]], cancel: 0.28, keepOut: 3.4, ghost: [[0.15, 0.34]],
+    events: [{ t: 0.225, type: 'hit', dmg: 1385, power: 0.8, kind: 'n', lift: 1, arc: 'up' }],
     keys: [
-      { t: 0.1, rel: [0, 0, 0.2], yaw: 'face', rHand: [-0.62, 0.92, 0.5], blade: [-0.55, -0.6, 0.62], twist: 0.6, pelvisH: 1.12, lean: 0.36, lGrip: 0, lHand: [0.35, 1.25, 0.25] },
-      { t: 0.18, rHand: [-0.12, 1.3, 0.98], blade: [-0.2, -0.05, 1], twist: 0.2, ease: 'in2' },
-      { t: 0.25, rel: [0, 0.35, 0.45], rHand: [0.35, 2.1, 0.82], blade: [0.35, 0.75, 0.6], twist: -0.25, ease: 'lin' },
-      { t: 0.34, rel: [0, 0.55, 0.5], rHand: [0.6, 2.7, 0.15], blade: [0.42, 1, -0.32], twist: -0.5, lFoot: [-0.3, 0.12, -0.2], rFoot: [0.3, 0.28, 0.3], ease: 'out' },
-      { t: 0.52, rel: [0, 0, 0.5], pelvisH: 1.2, ease: 'in2' },
-      { t: 0.72, idle: 'guard' },
+      { t: 0.09, rel: [0, 0, 0.15], yaw: 'face', rHand: [-0.62, 0.9, 0.48], blade: [-0.55, -0.62, 0.6], twist: 0.68, pelvisH: 1.08, lean: 0.4, lGrip: 0, lHand: [0.42, 1.25, 0.2] },
+      { t: 0.17, rel: [0, 0.15, 0.4], rHand: [-0.12, 1.28, 1.0], blade: [-0.2, -0.05, 1], twist: 0.2, ease: 'in2' },
+      { t: 0.24, rel: [0, 0.45, 0.55], rHand: [0.38, 2.15, 0.8], blade: [0.35, 0.78, 0.55], twist: -0.3, lean: 0.1, ease: 'lin' },
+      { t: 0.32, rel: [0, 0.62, 0.6], rHand: [0.62, 2.75, 0.12], blade: [0.42, 1, -0.35], twist: -0.55, lean: -0.08, lHand: [-0.55, 1.6, -0.1], lFoot: [-0.3, 0.15, -0.2], rFoot: [0.3, 0.32, 0.32], ease: 'out' },
+      { t: 0.48, rel: [0, 0, 0.6], pelvisH: 1.15, lean: 0.25, rHand: [0.5, 2.2, 0.35], blade: [0.35, 0.85, 0.2], lFoot: [-0.34, 0, -0.38], rFoot: [0.32, 0, 0.42], ease: 'in2' },
+      { t: 0.66, idle: 'guard' },
     ],
   },
   n3: {
-    dur: 1.05, trail: [[0.1, 0.42], [0.52, 0.68]], keepOut: 3.3,
-    events: [
-      { t: 0.29, type: 'hit', dmg: 1120, power: 0.6, kind: 'n', arc: 'spin' },
-      { t: 0.6, type: 'hit', dmg: 2368, power: 1.3, kind: 'n', push: 1, arc: 'thrust' },
-    ],
+    dur: 0.72, trail: [[0.1, 0.4]], cancel: 0.38, keepOut: 3.3, ghost: [[0.12, 0.37]],
+    events: [{ t: 0.28, type: 'hit', dmg: 1120, power: 0.6, kind: 'n', arc: 'spin' }],
     keys: [
-      { t: 0.1, rel: [0, 0, 0.1], yaw: 'face', rHand: [-0.65, 1.3, -0.1], blade: [-0.8, 0.0, -0.6], twist: 0.7, pelvisH: 1.15, lean: 0.25, lGrip: 0, lHand: [0.45, 1.3, 0.4] },
-      { t: 0.17, yaw: 100, rel: [0, 0, 0.3], rHand: [0.8, 1.45, 0.25], blade: [1, 0.05, 0.15], twist: 0, lHand: [-0.6, 1.35, 0], ease: 'in2' },
-      { t: 0.24, yaw: 200, rel: [0, 0, 0.5], ease: 'lin' },
-      { t: 0.31, yaw: 290, rel: [0, 0, 0.7], ease: 'lin' },
-      { t: 0.38, yaw: 360, rel: [0, 0, 0.8], blade: [0.8, 0.05, 0.55], rHand: [0.65, 1.45, 0.55], ease: 'out' },
-      { t: 0.5, yaw: 360, rHand: [0.3, 1.5, -0.25], blade: [0.0, 0.06, 1], twist: -0.4, pelvisH: 1.28, lGrip: 0.4 },
-      { t: 0.6, rel: [0, 0, 1.6], rHand: [0.08, 1.5, 1.2], blade: [0, 0, 1], twist: 0.15, pelvisH: 1.08, lGrip: 0, lHand: [-0.55, 1.4, -0.45], rFoot: [0.3, 0, 0.88], lFoot: [-0.3, 0, -0.78], ease: 'snap' },
-      { t: 0.74, rel: [0, 0, 1.6] },
-      { t: 1.05, idle: 'guard' },
+      { t: 0.08, rel: [0, 0, 0.1], yaw: 'face', rHand: [-0.65, 1.3, -0.1], blade: [-0.8, 0.0, -0.6], twist: 0.78, pelvisH: 1.08, lean: 0.25, lGrip: 0, lHand: [0.45, 1.3, 0.4] },
+      { t: 0.16, yaw: 110, rel: [0, 0.35, 0.35], rHand: [0.82, 1.5, 0.25], blade: [1, 0.05, 0.15], twist: 0, lHand: [-0.65, 1.45, 0], lFoot: [-0.3, 0.25, -0.1], rFoot: [0.3, 0.35, 0.15], ease: 'in2' },
+      { t: 0.23, yaw: 220, rel: [0, 0.5, 0.55], ease: 'lin' },
+      { t: 0.3, yaw: 320, rel: [0, 0.38, 0.75], ease: 'lin' },
+      { t: 0.37, yaw: 360, rel: [0, 0, 0.85], blade: [0.8, 0.05, 0.55], rHand: [0.65, 1.45, 0.55], pelvisH: 1.12, lFoot: [-0.36, 0, -0.4], rFoot: [0.34, 0, 0.42], ease: 'out' },
+      { t: 0.52, pelvisH: 1.22, rHand: [0.45, 1.5, 0.6], blade: [0.35, 0.3, 1], ease: 'soft' },
+      { t: 0.72, idle: 'guard' },
+    ],
+  },
+  n4: {
+    dur: 0.95, trail: [[0.22, 0.36]], keepOut: 3.3, ghost: [[0.22, 0.36]],
+    events: [{ t: 0.3, type: 'hit', dmg: 2368, power: 1.3, kind: 'n', push: 1, arc: 'thrust' }],
+    keys: [
+      { t: 0.14, rel: [0, 0, -0.15], yaw: 'face', rHand: [0.3, 1.5, -0.35], blade: [0.02, 0.06, 1], twist: -0.55, pelvisH: 1.2, lean: 0.08, lGrip: 0.5, rFoot: [0.3, 0, 0.3], lFoot: [-0.34, 0, -0.52] },
+      { t: 0.23, rHand: [0.33, 1.49, -0.42], twist: -0.6, ease: 'soft' },
+      { t: 0.3, rel: [0, 0, 1.7], rHand: [0.08, 1.5, 1.25], blade: [0, 0, 1], twist: 0.2, pelvisH: 1.02, lean: 0.42, lGrip: 0, lHand: [-0.55, 1.45, -0.5], rFoot: [0.32, 0, 0.92], lFoot: [-0.3, 0, -0.82], ease: 'snap' },
+      { t: 0.45, rHand: [0.1, 1.52, 1.2] },
+      { t: 0.62, rHand: [0.55, 1.65, 0.4], blade: [0.5, 0.62, 0.5], pelvisH: 1.25, lean: 0.15, twist: -0.1, ease: 'io' },
+      { t: 0.95, idle: 'guard' },
+    ],
+  },
+  // —— 连击收尾：甩刀（血振り）残心 ——
+  chiburi: {
+    dur: 0.85, cancel: 0.18, trail: [[0.22, 0.33]],
+    events: [{ t: 0.32, type: 'flick' }],
+    keys: [
+      { t: 0.18, yaw: 'face', rHand: [0.55, 2.3, 0.3], blade: [0.35, 0.85, -0.4], lGrip: 0, lHand: [-0.4, 1.35, 0.3], pelvisH: 1.42, twist: -0.2, lean: 0.02 },
+      { t: 0.32, rHand: [0.72, 1.15, 0.45], blade: [0.55, -0.62, 0.55], twist: -0.35, pelvisH: 1.3, lean: 0.12, ease: 'snap' },
+      { t: 0.55, rHand: [0.7, 1.18, 0.44] },
+      { t: 0.85, idle: 'guard' },
+    ],
+  },
+  // —— 闲置时转刀 ——
+  flourish: {
+    dur: 1.15, cancel: 0, trail: [[0.12, 0.85]],
+    keys: [
+      { t: 0.15, yaw: 'face', rHand: [0.62, 1.9, 0.32], blade: [0.15, 0.5, 0.87], lGrip: 0, lHand: [-0.38, 1.3, 0.3], twist: -0.15, pelvisH: 1.4 },
+      { t: 0.25, blade: [0.15, -0.87, 0.5], ease: 'lin' },
+      { t: 0.35, blade: [0.15, -0.5, -0.87], ease: 'lin' },
+      { t: 0.45, blade: [0.15, 0.87, -0.5], ease: 'lin' },
+      { t: 0.55, blade: [0.15, 0.5, 0.87], ease: 'lin' },
+      { t: 0.65, blade: [0.15, -0.87, 0.5], ease: 'lin' },
+      { t: 0.75, blade: [0.15, -0.5, -0.87], ease: 'lin' },
+      { t: 0.86, blade: [0.15, 0.87, -0.5], ease: 'out' },
+      { t: 1.15, idle: 'guard' },
+    ],
+  },
+  eflourish: {
+    dur: 1.2, cancel: 0, stance: 'eguard', trail: [[0.12, 0.9]],
+    keys: [
+      { t: 0.15, yaw: 'face', rHand: [0.62, 1.95, 0.32], blade: [0.15, -0.87, 0.5], lGrip: 0, lHand: [-0.5, 1.4, 0.3], twist: -0.2, pelvisH: 1.35 },
+      { t: 0.27, blade: [0.15, -0.5, -0.87], ease: 'lin' },
+      { t: 0.39, blade: [0.15, 0.87, -0.5], ease: 'lin' },
+      { t: 0.51, blade: [0.15, 0.5, 0.87], ease: 'lin' },
+      { t: 0.63, blade: [0.15, -0.87, 0.5], ease: 'lin' },
+      { t: 0.78, blade: [0.4, -0.6, 0.65], rHand: [0.55, 1.3, 0.4], ease: 'out' },
+      { t: 1.2, idle: 'eguard' },
+    ],
+  },
+  // —— 附魔结束：放下刀 ——
+  calm: {
+    dur: 0.65, cancel: 0, stance: 'guard',
+    keys: [
+      { t: 0.3, rHand: [0.45, 1.2, 0.35], blade: [0.4, -0.8, 0.45], lGrip: 0, pelvisH: 1.42, lean: 0.05 },
+      { t: 0.65, idle: 'guard' },
     ],
   },
 
-  // —— E：蔷薇刃 —— 刀竖举在身前，八方蔷薇从画面外伸来缠上刀身，刀被附魔
+  // —— E：蔷薇刃 —— 刀竖举在身前，左手两指抚过刀身，八方蔷薇从画面外伸来缠上刀身
   ecast: {
     dur: 2.05, stance: 'eguard',
     events: [{ t: 0.1, type: 'roseIn' }, { t: 0.58, type: 'eon' }],
     keys: [
-      { t: 0.28, yaw: 'face', rHand: [0.18, 1.6, 0.55], blade: [0.12, 1, 0.22], edge: [0, -0.22, 1], lGrip: 1, twist: 0.12, pelvisH: 1.4, lean: 0.03, side: 0, rFoot: [0.3, 0, 0.32], lFoot: [-0.32, 0, -0.3], ease: 'out' },
-      { t: 0.5, rHand: [0.18, 1.6, 0.55] },
+      { t: 0.12, yaw: 'face', rHand: [0.45, 1.1, 0.1], blade: [0.4, -0.6, -0.7], lGrip: 0, lHand: [-0.4, 1.3, 0.4], pelvisH: 1.25, twist: -0.3, lean: 0.12 },
+      { t: 0.3, rHand: [0.18, 1.6, 0.55], blade: [0.12, 1, 0.22], edge: [0, -0.22, 1], lHand: [0.08, 1.95, 0.68], twist: 0.12, pelvisH: 1.4, lean: 0.03, side: 0, rFoot: [0.3, 0, 0.32], lFoot: [-0.32, 0, -0.3], ease: 'out' },
+      { t: 0.5, rHand: [0.18, 1.6, 0.55], lHand: [0.08, 1.95, 0.68] },
       { t: 0.66, rHand: [0.18, 1.72, 0.55], pelvisH: 1.44, ease: 'out' },
+      { t: 1.0, lHand: [0.2, 2.75, 0.86], ease: 'soft' },
+      { t: 1.3, lHand: [-0.5, 2.25, 0.55], ease: 'out' },
       { t: 1.55, rHand: [0.18, 1.68, 0.55], pelvisH: 1.42, ease: 'soft' },
       { t: 2.05, idle: 'eguard' },
     ],
@@ -562,7 +791,7 @@ export const ACTIONS = {
 
   // —— E 后第一段：左弧突进斩 → 右上 45° → 劈向左下 ——
   ea1: {
-    dur: 1.3, trail: [[0.12, 0.5], [0.66, 0.92]], cancel: 0.92, keepOut: 2.3,
+    dur: 1.35, trail: [[0.12, 0.5], [0.66, 0.92]], cancel: 0.92, keepOut: 2.3, ghost: [[0.11, 0.5], [0.56, 0.9]],
     events: [
       { t: 0.11, type: 'dash' },
       { t: 0.355, type: 'hit', dmg: 3488, power: 0.7, kind: 'e', arc: 'pass' },
@@ -570,23 +799,24 @@ export const ACTIONS = {
       { t: 0.8, type: 'hit', dmg: 4652, power: 1.1, kind: 'e', arc: 'diag' },
     ],
     keys: [
-      { t: 0.1, rel: [0, 0, -0.25], yaw: 'face', pelvisH: 1.05, lean: 0.45, twist: -0.5, rHand: [0.55, 1.0, -0.35], blade: [0.5, -0.25, -0.8], lGrip: 0, lHand: [-0.4, 1.1, 0.5], rFoot: [0.35, 0, 0.5], lFoot: [-0.35, 0, -0.5] },
+      { t: 0.1, rel: [0, 0, -0.25], yaw: 'face', pelvisH: 1.02, lean: 0.48, twist: -0.5, rHand: [0.55, 1.0, -0.35], blade: [0.5, -0.25, -0.8], lGrip: 0, lHand: [-0.4, 1.1, 0.5], rFoot: [0.35, 0, 0.5], lFoot: [-0.35, 0, -0.5] },
       { t: 0.2, pos: [-2.7, 0.15, 4.5], yaw: 'path', lean: 0.55, rHand: [-0.35, 1.2, 0.55], blade: [-0.9, -0.05, 0.4], twist: 0.35, lHand: [0.45, 1.25, -0.45], ease: 'lin' },
       { t: 0.28, pos: [-3.0, 0.1, 2.6], yaw: 'path', ease: 'lin' },
-      { t: 0.36, pos: [0, 0.1, 2.45], yaw: 'path', rHand: [-0.6, 1.35, 0.35], blade: [-1, 0.02, 0.2], twist: 0.6, ease: 'lin' },
+      { t: 0.36, pos: [0, 0.1, 2.45], yaw: 'path', rHand: [-0.6, 1.35, 0.35], blade: [-1, 0.02, 0.2], twist: 0.6, lHand: [0.5, 1.4, -0.55], ease: 'lin' },
       { t: 0.46, pos: [3.0, 0.3, 2.3], yaw: 'path', rHand: [-0.5, 1.5, 0.75], blade: [-0.55, 0.25, 0.8], twist: 0.3, ease: 'out' },
       { t: 0.58, pos: [3.0, 1.7, 2.0], yaw: 'face', pelvisH: 1.3, lean: 0.05, twist: 0.1, rHand: [0.15, 2.45, 0.1], blade: [0.12, 0.95, -0.3], lGrip: 1, rFoot: [0.3, 0.45, 0.32], lFoot: [-0.3, 0.2, -0.22], ease: 'out' },
-      { t: 0.7, pos: [2.7, 2.5, 2.4], rHand: [0.12, 2.55, -0.08], blade: [0.12, 0.62, -0.78], lean: -0.15, ease: 'soft' },
-      { t: 0.76, pos: [0.8, 1.45, 2.65], rHand: [0.0, 2.1, 0.85], blade: [-0.25, 0.25, 1], lean: 0.35, ease: 'in2' },
-      { t: 0.84, pos: [-2.2, 0.0, 2.8], rHand: [-0.35, 1.0, 0.78], blade: [-0.6, -0.68, 0.45], pelvisH: 0.95, lean: 0.5, twist: 0.4, lGrip: 0, lHand: [-0.7, 1.2, -0.3], rFoot: [0.42, 0, 0.6], lFoot: [-0.52, 0, -0.5], ease: 'lin' },
-      { t: 0.96, pelvisH: 0.88, ease: 'out' },
-      { t: 1.3, pos: [-2.3, 0, 2.9], yaw: 'face', idle: 'eguard' },
+      { t: 0.7, pos: [2.7, 2.5, 2.4], rHand: [0.12, 2.58, -0.12], blade: [0.12, 0.6, -0.8], lean: -0.18, ease: 'soft' },
+      { t: 0.76, pos: [0.8, 1.45, 2.65], rHand: [0.0, 2.1, 0.85], blade: [-0.25, 0.25, 1], lean: 0.38, ease: 'in2' },
+      { t: 0.84, pos: [-2.2, 0.0, 2.8], rHand: [-0.35, 1.0, 0.78], blade: [-0.6, -0.68, 0.45], pelvisH: 0.95, lean: 0.52, twist: 0.4, lGrip: 0, lHand: [-0.7, 1.2, -0.3], rFoot: [0.42, 0, 0.6], lFoot: [-0.52, 0, -0.5], ease: 'lin' },
+      { t: 0.97, pelvisH: 0.86, ease: 'out' },
+      { t: 1.12, rHand: [0.1, 1.15, 0.62], blade: [0.35, -0.55, 0.75], pelvisH: 1.05, lean: 0.35, twist: 0.1, ease: 'io' },
+      { t: 1.35, pos: [-2.3, 0, 2.9], yaw: 'face', idle: 'eguard' },
     ],
   },
 
   // —— E 后第二段：镜头拉近，横向大斩 → 蔷薇缚身 → 收刀 → 蔷薇飘散 ——
   ea2: {
-    dur: 4.5, trail: [[0.56, 0.86]], keepOut: 2.8, stance: 'sheathed', cine: 'finisher',
+    dur: 4.6, trail: [[0.56, 0.86]], keepOut: 2.8, stance: 'sheathed', cine: 'finisher', ghost: [[0.56, 0.8]],
     events: [
       { t: 0.05, type: 'charge' },
       { t: 0.64, type: 'bigslash', dmg: 128840, power: 1.6, kind: 'crit' },
@@ -595,51 +825,67 @@ export const ACTIONS = {
     ],
     keys: [
       { t: 0.38, pos: [-1.7, 0, 3.7], yaw: 'face', pelvisH: 1.0, lean: 0.35, twist: -0.95, side: -0.05, rHand: [0.78, 1.25, -0.45], blade: [0.86, 0.08, -0.5], edge: [0, 0, 1], lGrip: 0, lHand: [-0.25, 1.45, 0.8], rFoot: [0.55, 0, -0.28], lFoot: [-0.5, 0, 0.55] },
-      { t: 0.58, rHand: [0.82, 1.22, -0.5], blade: [0.9, 0.06, -0.42], ease: 'soft' },
+      { t: 0.5, rHand: [0.8, 1.24, -0.48], pelvisH: 0.97, ease: 'soft' },
+      { t: 0.58, rHand: [0.83, 1.21, -0.52], blade: [0.9, 0.06, -0.42], pelvisH: 0.95, ease: 'soft' },
       { t: 0.64, rel: [0, 0, 0.5], rHand: [0.4, 1.4, 0.95], blade: [0.4, 0.02, 1], twist: -0.1, ease: 'in2' },
       { t: 0.7, rHand: [-0.6, 1.4, 0.78], blade: [-1, 0.0, 0.45], twist: 0.7, ease: 'lin' },
-      { t: 0.82, rHand: [-0.85, 1.35, -0.05], blade: [-0.7, -0.05, -0.75], twist: 1.0, pelvisH: 0.95, lHand: [-0.2, 1.3, 0.6], ease: 'out' },
-      { t: 1.55, rHand: [-0.82, 1.28, -0.02], blade: [-0.72, -0.25, -0.62], ease: 'soft' },
+      { t: 0.82, rHand: [-0.85, 1.35, -0.05], blade: [-0.7, -0.05, -0.75], twist: 1.02, pelvisH: 0.93, lHand: [-0.2, 1.3, 0.6], ease: 'out' },
+      { t: 1.55, rHand: [-0.82, 1.28, -0.02], blade: [-0.72, -0.25, -0.62], pelvisH: 1.0, ease: 'soft' },
       { t: 1.95, pelvisH: 1.42, lean: 0.06, twist: 0.12, side: 0, rHand: [1.05, 1.95, 0.85], blade: [-0.93, -0.15, -0.33], edge: [0, 1, 0], sHold: 1, sMouth: [-0.58, 1.68, 0.27], sDir: [-0.93, -0.15, -0.33], lMouth: 1, rFoot: [0.3, 0, 0.3], lFoot: [-0.3, 0, -0.25], ease: 'io' },
       { t: 2.2, insW: 1, ins: 0, ease: 'soft' },
       { t: 2.6, ins: BL * 0.42, ease: 'soft' },
       { t: 2.95, ins: BL, ease: 'in' },
       { t: 3.35, sHold: 0, ease: 'soft' },
-      { t: 4.5, idle: 'sheathed' },
+      { t: 3.85, lean: 0.2, pelvisH: 1.44, ease: 'soft' },
+      { t: 4.6, idle: 'sheathed' },
     ],
   },
 
-  // —— 收刀状态下拔刀 ——
+  // —— 收刀状态下拔刀：居合式拔刀，顺势一挥回到中段 ——
   redraw: {
-    dur: 1.0, stance: 'guard',
+    dur: 0.95, stance: 'guard', trail: [[0.3, 0.52]], cancel: 0.6,
+    events: [{ t: 0.33, type: 'draw' }],
     keys: [
-      { t: 0.25, sHold: 1, insW: 1, ins: BL, pelvisH: 1.4, ease: 'soft' },
-      { t: 0.5, ins: 0, rHand: [1.05, 1.95, 0.85], blade: [-0.93, -0.15, -0.33], ease: 'in2' },
-      { t: 0.62, insW: 0, lMouth: 0, rHand: [0.9, 2.1, 0.5], blade: [0.3, 1, 0.3], ease: 'out' },
-      { t: 0.8, sHold: 0, idle: 'guard', ease: 'soft' },
-      { t: 1.0, idle: 'guard' },
+      { t: 0.18, yaw: 'face', sHold: 1, insW: 1, ins: BL, lMouth: 1, pelvisH: 1.25, lean: 0.25, twist: 0.3, ease: 'soft' },
+      { t: 0.34, ins: 0, ease: 'in2' },
+      { t: 0.46, insW: 0, rHand: [1.0, 1.6, 0.9], blade: [0.75, 0.05, 0.65], lMouth: 0, sHold: 0.3, twist: -0.3, lean: 0.15, lHand: [-0.45, 1.35, 0.1], ease: 'out' },
+      { t: 0.62, rHand: [0.6, 2.05, 0.4], blade: [0.3, 0.9, 0.3], sHold: 0, pelvisH: 1.35, ease: 'io' },
+      { t: 0.95, idle: 'guard' },
     ],
   },
 
-  // —— 回到初始位置（后跳） ——
-  retreat: {
-    dur: 0.62,
+  // —— 回到初始位置 ——
+  backstep: {
+    dur: 0.5, cancel: 0,
     keys: [
-      { t: 0.12, yaw: 'face', pelvisH: 1.15, lean: 0.2 },
-      { t: 0.38, mid: true, yaw: 'face', pelvisH: 1.4, lean: -0.05, rFoot: [0.3, 0.35, 0.2], lFoot: [-0.3, 0.25, -0.1] },
+      { t: 0.1, yaw: 'face', pelvisH: 1.22, lean: 0.16 },
+      { t: 0.34, mid: 0.75, yaw: 'face', pelvisH: 1.3, lean: 0.05, ease: 'out' },
+      { t: 0.5, home: true, yaw: 'face', idle: null },
+    ],
+  },
+  retreat: {
+    dur: 0.62, cancel: 0.05, ghost: [[0.1, 0.42]],
+    keys: [
+      { t: 0.12, yaw: 'face', pelvisH: 1.12, lean: 0.22 },
+      { t: 0.38, mid: 0.55, yaw: 'face', pelvisH: 1.42, lean: -0.06, rFoot: [0.3, 0.35, 0.2], lFoot: [-0.3, 0.25, -0.1] },
       { t: 0.5, home: true, yaw: 'face', pelvisH: 1.15, lean: 0.18, ease: 'in2' },
       { t: 0.62, home: true, yaw: 'face', idle: null },
     ],
   },
 };
 
-/** 后跳需要根据起点生成中间点 */
+/** 回原位：距离近就后撤两步，远就后跳 */
 export function retreatSpec(from, home, stance) {
-  const mid = from.clone().lerp(home, 0.55);
-  mid.y = 0.9;
-  const s = JSON.parse(JSON.stringify(ACTIONS.retreat));
-  s.keys[1].pos = mid.toArray();
-  delete s.keys[1].mid;
-  s.keys[3].idle = stance;
+  const far = from.distanceTo(home) > 2.6;
+  const s = JSON.parse(JSON.stringify(far ? ACTIONS.retreat : ACTIONS.backstep));
+  for (const k of s.keys) {
+    if (k.mid) {
+      const m = from.clone().lerp(home, k.mid);
+      m.y = far ? 0.9 : 0;
+      k.pos = m.toArray();
+      delete k.mid;
+    }
+    if (k.idle === null) k.idle = stance;
+  }
   return s;
 }

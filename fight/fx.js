@@ -791,8 +791,8 @@ export class SlashFX {
       }
     }
   }
-  flash(pos, size = 2, color = '#ffd6e2', life = 0.18) {
-    const m = new THREE.SpriteMaterial({ map: this.flareTex, color: new THREE.Color(color).multiplyScalar(3), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true });
+  flash(pos, size = 2, color = '#ffd6e2', life = 0.18, k = 2.2) {
+    const m = new THREE.SpriteMaterial({ map: this.flareTex, color: new THREE.Color(color).multiplyScalar(k), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true });
     const s = new THREE.Sprite(m);
     s.position.copy(pos);
     s.renderOrder = 7;
@@ -872,7 +872,7 @@ void main(){
   if (d > 1.0) discard;
   float a = (1.0 - d); a *= a;
   float core = smoothstep(0.45, 0.0, d);
-  gl_FragColor = vec4(vCol.rgb * (a + core * 2.2) * vCol.a, 1.0);
+  gl_FragColor = vec4(min(vCol.rgb * (a + core * 2.2), vec3(7.0)) * vCol.a, 1.0);
 }`;
 const _col = new THREE.Color();
 
