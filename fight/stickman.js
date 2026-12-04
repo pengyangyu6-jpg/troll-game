@@ -775,17 +775,17 @@ export const ACTIONS = {
 
   // —— E：蔷薇刃 —— 刀竖举在身前；八条笔直的蔷薇藤从画面边缘伸进来刺到刀上，左手再两指抚过刀身
   ecast: {
-    dur: 2.6, stance: 'eguard',
-    events: [{ t: 0.32, type: 'roseIn' }, { t: 1.12, type: 'eon' }],
+    dur: 2.95, stance: 'eguard',
+    events: [{ t: 0.32, type: 'roseIn' }, { t: 1.42, type: 'eon' }],
     keys: [
       { t: 0.12, yaw: 'face', rHand: [0.45, 1.1, 0.1], blade: [0.4, -0.6, -0.7], lGrip: 0, lHand: [-0.4, 1.3, 0.4], pelvisH: 1.25, twist: -0.3, lean: 0.12 },
       { t: 0.3, rHand: [0.18, 1.6, 0.55], blade: [0.12, 1, 0.22], edge: [0, -0.22, 1], lHand: [0.08, 1.95, 0.68], twist: 0.12, pelvisH: 1.4, lean: 0.03, side: 0, rFoot: [0.3, 0, 0.32], lFoot: [-0.32, 0, -0.3], ease: 'out' },
-      { t: 1.08, rHand: [0.18, 1.6, 0.55], lHand: [0.08, 1.95, 0.68], pelvisH: 1.39 },
-      { t: 1.2, rHand: [0.18, 1.72, 0.55], pelvisH: 1.45, ease: 'out' },
-      { t: 1.55, lHand: [0.2, 2.75, 0.86], ease: 'soft' },
-      { t: 1.85, lHand: [-0.5, 2.25, 0.55], ease: 'out' },
-      { t: 2.1, rHand: [0.18, 1.68, 0.55], pelvisH: 1.42, ease: 'soft' },
-      { t: 2.6, idle: 'eguard' },
+      { t: 1.38, rHand: [0.18, 1.6, 0.55], lHand: [0.08, 1.95, 0.68], pelvisH: 1.39 },
+      { t: 1.5, rHand: [0.18, 1.72, 0.55], pelvisH: 1.45, ease: 'out' },
+      { t: 1.85, lHand: [0.2, 2.75, 0.86], ease: 'soft' },
+      { t: 2.15, lHand: [-0.5, 2.25, 0.55], ease: 'out' },
+      { t: 2.4, rHand: [0.18, 1.68, 0.55], pelvisH: 1.42, ease: 'soft' },
+      { t: 2.95, idle: 'eguard' },
     ],
   },
 

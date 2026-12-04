@@ -158,7 +158,7 @@ function frames(pts) {
 const C_STEM = new THREE.Color('#3e5f22'), C_STEM2 = new THREE.Color('#5a6a2a'), C_TIP = new THREE.Color('#7a2c2c'), C_THORN = new THREE.Color('#7a3a2a'), C_THORN_TIP = new THREE.Color('#d8b98a');
 
 class Vine {
-  constructor(scene, pts, { r0 = 0.085, r1 = 0.022, thorns = true } = {}) {
+  constructor(scene, pts, { r0 = 0.085, r1 = 0.022, thorns = true, thornLast = Infinity } = {}) {
     this.pts = pts;
     const n = pts.length;
     this.s = [0];
@@ -187,7 +187,7 @@ class Vine {
         idx.push(a, b, cc, b, d, cc);
       }
     if (thorns) {
-      for (let s = rr(0.2, 0.4); s < this.L - 0.25; s += rr(0.22, 0.42)) {
+      for (let s = Math.max(rr(0.2, 0.4), this.L - thornLast); s < this.L - 0.25; s += rr(0.22, 0.42)) {
         const t = s / this.L, k = this.index(t), P = pts[k], T = this.fr.T[k];
         const a = rr(0, Math.PI * 2), R = this.fr.N[k].clone().multiplyScalar(Math.cos(a)).addScaledVector(this.fr.B[k], Math.sin(a));
         const r = this.radiusAt(t), base = P.clone().addScaledVector(R, r * 0.7), tip = base.clone().addScaledVector(R, r * 2.4).addScaledVector(T, -r * 1.5);
@@ -246,6 +246,32 @@ class Vine {
   }
 }
 
+/** 三次贝塞尔路径：靠近终点采样密、远处稀疏（藤蔓可以从很远的地方伸过来而不浪费顶点） */
+function farCurve(P0, P1, P2, P3) {
+  const M = 2400, pts = [], cum = [0];
+  for (let i = 0; i <= M; i++) {
+    const u = i / M, a = (1 - u) ** 3, b = 3 * (1 - u) ** 2 * u, c = 3 * (1 - u) * u * u, d = u ** 3;
+    pts.push(new V3(P0.x * a + P1.x * b + P2.x * c + P3.x * d, P0.y * a + P1.y * b + P2.y * c + P3.y * d, P0.z * a + P1.z * b + P2.z * c + P3.z * d));
+    if (i) cum.push(cum[i - 1] + pts[i].distanceTo(pts[i - 1]));
+  }
+  const L = cum[M], out = [];
+  const ds = [];
+  for (let d = 0; d < L; d += clamp(0.06 + d * 0.05, 0.06, 2.2)) ds.push(d);
+  ds.push(L);
+  for (let k = ds.length - 1; k >= 0; k--) {
+    const sAt = L - ds[k];
+    let lo = 0, hi = M;
+    while (hi - lo > 1) {
+      const m = (lo + hi) >> 1;
+      if (cum[m] < sAt) lo = m;
+      else hi = m;
+    }
+    const f = (sAt - cum[lo]) / Math.max(1e-6, cum[hi] - cum[lo]);
+    out.push(pts[lo].clone().lerp(pts[hi], clamp(f, 0, 1)));
+  }
+  return out;
+}
+
 /** 弯曲的路径：采样 Catmull-Rom，保证每段都有曲率 */
 function curvy(ctrl, step = 0.1) {
   const curve = new THREE.CatmullRomCurve3(ctrl, false, 'centripetal');
@@ -268,17 +294,17 @@ export class RoseFX {
     };
     const S = 0.095;
     this.pools = {
-      open: new Pool(scene, bloom({ stage: 1, petals: 22, seed: 11, openCenter: 0.85 }, S), 230),
-      half: new Pool(scene, bloom({ stage: 0.56, petals: 20, seed: 23 }, S), 110),
-      bud: new Pool(scene, bloom({ stage: 0.2, petals: 14, seed: 31 }, S), 110),
+      open: new Pool(scene, bloom({ stage: 1, petals: 22, seed: 11, openCenter: 0.85 }, S), 380),
+      half: new Pool(scene, bloom({ stage: 0.56, petals: 20, seed: 23 }, S), 220),
+      bud: new Pool(scene, bloom({ stage: 0.2, petals: 14, seed: 31 }, S), 180),
     };
     const lg = createLeafGeometries({ size: 1, n: 5, seed: 5, lod: true });
     lg.leaf.scale(0.075, 0.075, 0.075);
     lg.green.scale(0.075, 0.075, 0.075);
-    this.pools.leaf = new Pool(scene, [{ geo: lg.leaf, mat: M.leaf }, { geo: lg.green, mat: M.green }], 420);
+    this.pools.leaf = new Pool(scene, [{ geo: lg.leaf, mat: M.leaf }, { geo: lg.green, mat: M.green }], 640);
     const pg = createPetalGeometry({ length: 3, seed: 3, palette: 'white' });
     pg.scale(0.078, 0.078, 0.078);
-    this.petalPool = new Pool(scene, [{ geo: pg, mat: M.petal }], 1800, false);
+    this.petalPool = new Pool(scene, [{ geo: pg, mat: M.petal }], 2600, false);
     this.petals = [];
     this.flyers = [];
     this.groups = [];
@@ -378,37 +404,66 @@ export class RoseFX {
     this.release(a);
   }
 
-  /* —— E：八条笔直的蔷薇藤从画面边缘伸进来，刺到刀身上，随后凋零 —— */
+  /* —— E：八束蔷薇从远方伸进来接到刀上，随后凋零 ——
+   * 每束由几根细茎绞在一起；起点在约 110 单位外的天边（隐没在雾里），
+   * 所以无论镜头转到哪个角度，看到的都是从画面外一路连到刀上。 */
   enchantVines(base, tip, cam, o = {}) {
-    const now = this.time;
-    const fwd = cam.look.clone().sub(cam.pos).normalize();
-    const right = new V3().crossVectors(fwd, UP).normalize(), up = new V3().crossVectors(right, fwd).normalize();
-    const d = cam.pos.distanceTo(cam.look), hh = d * Math.tan((cam.fov * Math.PI) / 360), hw = hh * cam.aspect;
+    const now = this.time, FAR = 110;
     const axis = tip.clone().sub(base), BLn = axis.length();
     axis.normalize();
-    const toCam = cam.pos.clone().sub(base.clone().lerp(tip, 0.5)).normalize();
+    const mid = base.clone().lerp(tip, 0.5);
+    const toCam = cam.pos.clone().sub(mid).normalize();
+    const fwd = cam.look.clone().sub(cam.pos).setY(0).normalize(), side = new V3(-fwd.z, 0, fwd.x);
     const vines = [];
     const order = [0, 4, 2, 6, 1, 5, 3, 7];
     for (let i = 0; i < 8; i++) {
-      const ph = (i * Math.PI) / 4 + rr(-0.08, 0.08);
-      // 起点紧贴画面边缘外侧，一开始生长就能看到它从边缘伸进来
-      const start = cam.look.clone().addScaledVector(right, Math.cos(ph) * hw * 1.08).addScaledVector(up, Math.sin(ph) * hh * 1.08).addScaledVector(fwd, rr(-0.4, 0.8));
-      start.y = Math.max(start.y, -0.25);
-      const end = base.clone().addScaledVector(axis, BLn * (0.14 + 0.74 * (order[i] / 7)));
-      const dir = end.clone().sub(start), L = dir.length();
-      end.addScaledVector(dir, -0.05 / L); // 停在刀身表面
-      const pts = [];
-      const n = Math.max(12, Math.round(L / 0.07));
-      for (let k = 0; k <= n; k++) pts.push(start.clone().lerp(end, k / n));
-      const v = new Vine(this.scene, pts, { r0: 0.09, r1: 0.04 });
-      v.start = now + i * 0.03;
-      v.dur = o.dur ?? 0.75;
-      v.ease = 'quad';
-      vines.push(v);
-      for (let s2 = rr(0.9, 1.3); s2 < v.L - 0.6; s2 += rr(1.4, 1.9)) this.attach(v, pick(['open', 'open', 'half', 'bud']), s2 / v.L, toCam, { size: 0.95 });
-      for (let s2 = rr(0.5, 0.8); s2 < v.L - 0.4; s2 += rr(0.9, 1.2)) this.attach(v, 'leaf', s2 / v.L, toCam, { size: 0.85 });
+      // 方位绕一圈；朝向镜头的那几束从更高处过来，免得贴着镜头穿过
+      let az = (i * Math.PI) / 4 + rr(-0.18, 0.18);
+      if (Math.cos(az) < -0.8) az += Math.sign(Math.sin(az) || 1) * 0.6;
+      const toward = Math.cos(az) < 0;
+      const el = (toward ? rr(28, 42) : rr(7, 30)) * (Math.PI / 180);
+      const H = fwd.clone().multiplyScalar(Math.cos(az)).addScaledVector(side, Math.sin(az));
+      const D = H.clone().multiplyScalar(Math.cos(el)).add(new V3(0, Math.sin(el), 0)).normalize();
+      const E = base.clone().addScaledVector(axis, BLn * (0.16 + 0.7 * (order[i] / 7)));
+      const bend = new V3().crossVectors(D, UP).normalize().multiplyScalar(rnd() < 0.5 ? -1 : 1);
+      const S = E.clone().addScaledVector(D, FAR);
+      const C1 = E.clone().addScaledVector(D, FAR * 0.5).addScaledVector(bend, FAR * 0.07);
+      const C2 = E.clone().addScaledVector(D, 4.5).addScaledVector(bend, rr(0.6, 1.3)).add(new V3(0, rr(-0.4, 0.5), 0));
+      const core = farCurve(S, C1, C2, E);
+      const fr = frames(core);
+      // 一束：3~5 根细茎绞成一股，接近刀时散开、各自搭在刀身上
+      const nS = 3 + Math.floor(rnd() * 3), tw = rr(1.5, 2.3) * (rnd() < 0.5 ? -1 : 1), Rb = 0.085;
+      const cum = [0];
+      for (let k = 1; k < core.length; k++) cum.push(cum[k - 1] + core[k].distanceTo(core[k - 1]));
+      const Lc = cum[cum.length - 1];
+      const bundle = [];
+      for (let j = 0; j < nS; j++) {
+        const ph0 = (j / nS) * Math.PI * 2 + rr(-0.3, 0.3);
+        const Ej = E.clone().addScaledVector(axis, (j - (nS - 1) / 2) * 0.12).addScaledVector(new V3().crossVectors(axis, D).normalize(), rr(-0.05, 0.05));
+        const pts = core.map((P, k) => {
+          const dEnd = Lc - cum[k], a = ph0 + cum[k] * tw, r = Rb * (1 + 0.8 * smooth(1.2, 0, dEnd));
+          const q = P.clone().addScaledVector(fr.N[k], Math.cos(a) * r).addScaledVector(fr.B[k], Math.sin(a) * r);
+          return q.lerp(Ej, smooth(0.9, 0, dEnd));
+        });
+        const v = new Vine(this.scene, pts, { r0: 0.05, r1: 0.032, thornLast: 14 });
+        v.start = now + i * 0.02 + rr(0, 0.025);
+        v.dur = o.dur ?? 1.05;
+        vines.push(v);
+        if (j > 0) v.noHead = true; // 每束只让一根茎带光头
+        bundle.push({ v, pts, ph0 });
+      }
+      // 花：靠近刀的一段很密，越远越疏
+      for (let d = rr(0.45, 0.7); d < 40; d += 0.24 + d * 0.06) {
+        const st = pick(bundle), v = st.v, t = 1 - d / v.L, k = v.index(t);
+        const outw = st.pts[k].clone().sub(core[Math.min(k, core.length - 1)]).normalize();
+        this.attach(v, d < 14 ? pick(['open', 'open', 'open', 'half', 'half', 'bud']) : 'open', t, toCam, { size: rr(0.72, 0.95), side: outw.lengthSq() > 0.5 ? outw : null });
+      }
+      for (let d = rr(0.6, 0.9); d < 30; d += 0.38 + d * 0.06) {
+        const st = pick(bundle), v = st.v, t = 1 - d / v.L;
+        this.attach(v, 'leaf', t, toCam, { size: rr(0.75, 0.9) });
+      }
     }
-    const grp = { kind: 'transient', vines, start: now, witherAt: now + (o.hold ?? 1.2), mode: 'grow', wd: 0.4, dd: 0.3, ddur: 0.5, spread: 0.12 };
+    const grp = { kind: 'transient', vines, start: now, witherAt: now + (o.hold ?? 1.55), mode: 'grow', wd: 0.4, dd: 0.3, ddur: 0.55, spread: 0.12 };
     this.groups.push(grp);
     return grp;
   }
@@ -428,12 +483,16 @@ export class RoseFX {
       const ph = (i / N) * Math.PI * 2 + rr(-0.2, 0.2);
       const sx = Math.cos(ph), sy = Math.sin(ph);
       const start = C.clone().addScaledVector(right, sx * hw * rr(1.25, 1.5)).addScaledVector(up, sy * hh * rr(1.2, 1.45)).addScaledVector(fwd, rr(-2.5, 2.0));
-      start.y = Math.max(start.y, -0.6);
+      start.y = Math.max(start.y, 0.4);
+      // 起点再往远处延伸到天边，转视角时也看不到藤的起点
+      const out = start.clone().sub(C).setY(0).normalize();
+      out.y = rr(0.2, 0.45);
+      out.normalize();
       // 先弯弯曲曲地伸向怪物
       const toC = C.clone().sub(start), dist = toC.length();
       toC.normalize();
       const perp = new V3().crossVectors(toC, fwd).normalize();
-      const ctrl = [start];
+      const ctrl = [start.clone().addScaledVector(out, 100), start.clone().addScaledVector(out, 40), start.clone().addScaledVector(out, 12), start];
       const wig = rr(0.8, 1.6) * (rnd() < 0.5 ? -1 : 1);
       for (const f of [0.28, 0.5, 0.7]) ctrl.push(start.clone().addScaledVector(toC, dist * f).addScaledVector(perp, wig * Math.sin(f * Math.PI * 1.6)).add(new V3(0, rr(-0.3, 0.3), 0)));
       // 再绕着怪物缠 1~1.5 圈（贴着身体轮廓）
@@ -449,13 +508,13 @@ export class RoseFX {
         const rad = body + 0.13;
         ctrl.push(new V3(C.x + Math.cos(a) * rad, y + (target.offset?.y || 0), C.z + Math.sin(a) * rad));
       }
-      const pts = curvy(ctrl, 0.1);
-      const v = new Vine(this.scene, pts, { r0: 0.1, r1: 0.045 });
+      const pts = curvy(ctrl, 0.12);
+      const v = new Vine(this.scene, pts, { r0: 0.1, r1: 0.045, thornLast: 30 });
       v.start = now + rr(0, 0.22);
-      v.dur = rr(0.5, 0.7);
+      v.dur = rr(0.8, 0.95);
       vines.push(v);
-      for (let s = rr(1.0, 1.8); s < v.L - 0.2; s += rr(1.25, 1.75)) this.attach(v, pick(['open', 'open', 'half', 'bud']), s / v.L, toCam, { size: 1.1 });
-      for (let s = rr(0.6, 0.9); s < v.L - 0.2; s += rr(0.8, 1.15)) this.attach(v, 'leaf', s / v.L, toCam, { size: 1.0 });
+      for (let s = Math.max(rr(1.0, 1.8), v.L - 26); s < v.L - 0.2; s += rr(1.25, 1.75)) this.attach(v, pick(['open', 'open', 'half', 'bud']), s / v.L, toCam, { size: 1.1 });
+      for (let s = Math.max(rr(0.6, 0.9), v.L - 24); s < v.L - 0.2; s += rr(0.8, 1.15)) this.attach(v, 'leaf', s / v.L, toCam, { size: 1.0 });
     }
     const grp = { kind: 'bind', vines, start: now, mode: 'grow', center: C };
     this.groups.push(grp);
@@ -515,7 +574,7 @@ export class RoseFX {
         const grow = v.ease === 'quad' ? 1 - (1 - g) * (1 - g) : outCubic(g);
         v.grow = grow;
         v.u.uGrow.value = grow * (1 + v.u.uTaper.value);
-        if (this.sparks && g > 0 && g < 1 && this.dt > 0) {
+        if (this.sparks && !v.noHead && g > 0 && g < 1 && this.dt > 0) {
           // 生长的藤蔓前端是一颗发光的“光头”，后面拖着光尘，引导视线跟着藤走
           const k = v.index(grow), P = v.pts[k], T = v.fr.T[k];
           this.sparks.emit(P, T.clone().multiplyScalar(3), { color: '#ffd9e6', i: 7, size: v.ease === 'quad' ? 0.24 : 0.16, life: 0.09, stretch: 0.02 });

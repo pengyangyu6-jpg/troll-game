@@ -297,7 +297,7 @@ function startE() {
   const look = bc.clone().lerp(R.clone().add(new V3(0, 1.6, 0)), 0.4);
   const pos = R.clone().addScaledVector(r, 6.2).addScaledVector(f, 1.7).add(new V3(0, 2.1, 0));
   const pos2 = R.clone().addScaledVector(r, 5.7).addScaledVector(f, 1.5).add(new V3(0, 2.0, 0));
-  startCine([{ t: 0.3, pos: pos.toArray(), look: look.toArray(), fov: 38 }, { t: 2.1, pos: pos2.toArray(), look: look.toArray(), fov: 37 }], [2.2, 2.9]);
+  startCine([{ t: 0.3, pos: pos.toArray(), look: look.toArray(), fov: 38 }, { t: 2.4, pos: pos2.toArray(), look: look.toArray(), fov: 37 }], [2.55, 3.25]);
   const w = widenFactor();
   G.eFx = { base: cur.base.clone(), tip: cur.tip.clone(), cam: { pos: look.clone().add(pos.clone().sub(look).multiplyScalar(w)), look, fov: 38, aspect: camera.aspect } };
 }
@@ -380,7 +380,7 @@ function onEvent(ev) {
       break;
     case 'roseIn':
       if (G.eFx) {
-        rose.enchantVines(G.eFx.base, G.eFx.tip, G.eFx.cam, { hold: 1.25, dur: 0.75 });
+        rose.enchantVines(G.eFx.base, G.eFx.tip, G.eFx.cam, { hold: 1.55, dur: 1.05 });
         // 光点从四周汇向刀身，脚下一圈光向内收拢
         const mid = G.eFx.base.clone().lerp(G.eFx.tip, 0.5);
         sparks.converge(mid, 90, { r: [2.2, 4.2], colors: PC.opal.concat(PC.rose, PC.gold), i: 4, size: 0.05, life: 1.0, k: 16 });
