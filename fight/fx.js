@@ -362,6 +362,20 @@ export class RoseFX {
   }
   drawAtt(a, now) {
     if (a.gone) return;
+    if (a.fly && now < a.fly.t0 + a.fly.dur) {
+      // 从花园飞来：沿弧线飞向牢笼上的位置，边飞边翻转，带一串光点
+      if (now < a.fly.t0) {
+        a.pool.set(a.i, ZERO, a.tint, WHITE);
+        return;
+      }
+      const u = clamp((now - a.fly.t0) / a.fly.dur, 0, 1), e = u * u * (3 - 2 * u);
+      const p = a.fly.from.clone().multiplyScalar((1 - e) * (1 - e)).addScaledVector(a.fly.mid, 2 * e * (1 - e)).addScaledVector(a.pos, e * e);
+      this._q.setFromEuler(this._e.set(now * 7 + a.t * 20, now * 5, now * 6));
+      this._m.compose(p, this._q, new V3().setScalar(a.size * 0.85));
+      a.pool.set(a.i, this._m, a.tint, WHITE);
+      if (this.sparks && this.dt > 0 && rnd() < 0.7) this.sparks.emit(p, new V3(rr(-0.3, 0.3), rr(-0.3, 0.3), rr(-0.3, 0.3)), { color: pick(['#ffd6e4', '#ffcf8a', '#ff8fb0']), i: 3.5, size: 0.05, life: 0.4, drag: 2 });
+      return;
+    }
     let s = 0;
     if (a.born !== null) s = outBack((now - a.born) / (a.kind === 'leaf' ? 0.22 : 0.26));
     let droop = 0, wc = 0;
@@ -520,6 +534,83 @@ export class RoseFX {
     this.groups.push(grp);
     return grp;
   }
+  /* —— 蔷薇牢笼：两组反向螺旋的藤交织成菱形格子，罩住目标 —— */
+  cage(target, bushes, o = {}) {
+    const now = this.time;
+    const C = target.center.clone().add(target.offset || new V3()).setY(0);
+    const R = target.radius + 0.8, H = target.height + 1.1;
+    const n = o.n ?? 8, PHI = Math.PI * 0.9, NS = 70;
+    const toCam = (o.camPos || new V3(0, 3, 12)).clone().sub(C).normalize();
+    const shape = (u) => {
+      const k = smooth(0.7, 1, u);
+      return { r: R * (1 - 0.9 * Math.sin((k * Math.PI) / 2)), y: H * (u < 0.7 ? (u / 0.7) * 0.8 : 0.8 + 0.2 * Math.sin(((u - 0.7) / 0.3) * Math.PI * 0.5)) };
+    };
+    const helix = (a0, dir) => {
+      const pts = [];
+      for (let k = 0; k <= NS; k++) {
+        const u = k / NS, th = a0 + dir * u * PHI, sh = shape(u);
+        pts.push(new V3(C.x + Math.cos(th) * sh.r, 0.05 + sh.y, C.z + Math.sin(th) * sh.r));
+      }
+      return pts;
+    };
+    const cw = [], ccw = [], vines = [];
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2, b = a + Math.PI / n;
+      for (const [arr, a0, dir] of [[cw, a, 1], [ccw, b, -1]]) {
+        const v = new Vine(this.scene, helix(a0, dir), { r0: 0.075, r1: 0.05 });
+        v.start = now + i * 0.03;
+        v.dur = 0.75;
+        v.a0 = a0;
+        arr.push(v);
+        vines.push(v);
+      }
+    }
+    // 底座一圈
+    const ring = [];
+    for (let k = 0; k <= 64; k++) {
+      const th = (k / 64) * Math.PI * 2;
+      ring.push(new V3(C.x + Math.cos(th) * R, 0.12, C.z + Math.sin(th) * R));
+    }
+    const base = new Vine(this.scene, ring, { r0: 0.09, r1: 0.09 });
+    base.start = now;
+    base.dur = 0.5;
+    vines.push(base);
+    // 交点上的蔷薇：从花园的花丛飞过来
+    const nodes = [];
+    for (const vc of cw)
+      for (const vb of ccw)
+        for (let m = -2; m <= 2; m++) {
+          const u = (vb.a0 - vc.a0 + Math.PI * 2 * m) / (2 * PHI);
+          if (u < 0.04 || u > 0.93) continue;
+          const t = vc.s[Math.round(u * NS)] / vc.L;
+          const a = this.attach(vc, pick(['open', 'open', 'half']), t, toCam, { size: rr(1.0, 1.25), side: vc.pts[Math.round(u * NS)].clone().sub(C).setY(0).normalize() });
+          if (!a) continue;
+          const b = bushes && bushes.length ? pick(bushes) : null;
+          const from = b ? new V3(b.x, b.h + 0.3, b.z) : a.pos.clone().add(new V3(rr(-8, 8), 6, rr(-8, 8)));
+          a.fly = { from, mid: from.clone().lerp(a.pos, 0.5).add(new V3(0, rr(3, 6), 0)), t0: now + rr(0.05, 0.35), dur: rr(0.55, 0.8) };
+          a.born = a.fly.t0 + a.fly.dur;
+          nodes.push({ p: a.pos.clone(), u, th: Math.atan2(a.pos.z - C.z, a.pos.x - C.x) });
+        }
+    for (const v of cw.concat(ccw)) for (let s2 = rr(0.4, 0.7); s2 < v.L - 0.3; s2 += rr(0.6, 0.9)) this.attach(v, rnd() < 0.55 ? 'leaf' : 'bud', s2 / v.L, toCam, { size: 0.8 });
+    const grp = { kind: 'cage', vines, start: now, mode: 'grow', center: C.clone().setY(target.height * 0.45), nodes, R, H, target };
+    this.groups.push(grp);
+    return grp;
+  }
+  /** 牢笼向内出刺：从格子交点射出带刺的短藤，扎向目标身体。返回刺中的点 */
+  cageSpear(grp, node) {
+    const T = grp.target, C = grp.center;
+    const y = clamp(node.p.y, 0.3, T.height * 0.8);
+    const body = T.radiusAt ? T.radiusAt(y, node.th) : T.radius * 0.9;
+    const end = new V3(C.x + Math.cos(node.th) * body * 0.88, y, C.z + Math.sin(node.th) * body * 0.88);
+    const pts = [];
+    for (let k = 0; k <= 14; k++) pts.push(node.p.clone().lerp(end, k / 14));
+    const v = new Vine(this.scene, pts, { r0: 0.08, r1: 0.02 });
+    v.start = this.time;
+    v.dur = 0.12;
+    grp.vines.push(v);
+    return end;
+  }
+
   scatter(grp, wind) {
     if (!grp) return;
     grp.mode = 'scatter';

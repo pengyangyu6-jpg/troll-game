@@ -822,7 +822,7 @@ export const ACTIONS = {
       { t: 4.08, pelvisH: 0.82, lean: 0.5 },
       { t: 4.32, pos: [0.3, 4.4, 0.7], yaw: 'face', rHand: [0.12, 2.6, -0.1], blade: [0.1, 0.55, -0.83], lGrip: 1, pelvisH: 1.3, lean: -0.2, rFoot: [0.3, 0.4, 0.3], lFoot: [-0.3, 0.25, -0.2], ease: 'out' },
       { t: 4.42, rHand: [0.12, 2.65, -0.15], ease: 'soft' },
-      { t: 4.56, pos: [0, 0, 2.7], rHand: [-0.1, 1.0, 0.85], blade: [-0.15, -0.75, 0.62], pelvisH: 0.85, lean: 0.55, rFoot: [0.42, 0, 0.55], lFoot: [-0.45, 0, -0.55], ease: 'in2' },
+      { t: 4.56, pos: [0, 0, 4.8], rHand: [-0.1, 1.0, 0.85], blade: [-0.15, -0.75, 0.62], pelvisH: 0.85, lean: 0.55, rFoot: [0.42, 0, 0.55], lFoot: [-0.45, 0, -0.55], ease: 'in2' },
       { t: 4.95, pelvisH: 0.82, lGrip: 0, lHand: [-0.6, 1.2, -0.2] },
       { t: 5.3, rHand: [0.72, 1.15, 0.45], blade: [0.55, -0.62, 0.55], pelvisH: 1.3, lean: 0.12, twist: -0.35, ease: 'snap' },
       { t: 5.9, idle: 'guard' },
@@ -913,6 +913,25 @@ export const ACTIONS = {
     ],
   },
 };
+
+/** 庭园时间到：竖刀 → 刀指敌人（牢笼出刺）→ 举刀劈下（收束）。返回当前架势 */
+export function cageSpec(stance) {
+  return {
+    dur: 3.1, keepOut: 4.4, stance,
+    events: [{ t: 1.2, type: 'cageStrike' }, { t: 2.38, type: 'cageFinal' }],
+    trail: [[2.26, 2.42]],
+    keys: [
+      { t: 0.25, yaw: 'face', rHand: [0.18, 1.7, 0.55], blade: [0.12, 1, 0.22], edge: [0, -0.22, 1], lGrip: 1, insW: 0, ins: 0, lMouth: 0, sHold: 0, pelvisH: 1.42, lean: 0.03, twist: 0.1, side: 0 },
+      { t: 1.05, rHand: [0.18, 1.72, 0.55] },
+      { t: 1.2, rHand: [0.1, 1.6, 1.0], blade: [0, 0.05, 1], edge: [0, -1, 0], lGrip: 0, lHand: [-0.5, 1.4, -0.3], pelvisH: 1.25, lean: 0.25, twist: 0.2, ease: 'snap' },
+      { t: 2.05, rHand: [0.1, 1.62, 1.0] },
+      { t: 2.25, rHand: [0.2, 2.6, 0.2], blade: [0.1, 0.8, -0.6], lGrip: 1, pelvisH: 1.4, lean: -0.05, ease: 'out' },
+      { t: 2.38, rHand: [0.1, 1.1, 0.8], blade: [0, -0.6, 0.8], pelvisH: 1.05, lean: 0.4, ease: 'snap' },
+      { t: 2.7, rHand: [0.12, 1.12, 0.8] },
+      { t: 3.1, idle: stance },
+    ],
+  };
+}
 
 /** 终结技结束时回到当前架势（附魔中回到蔷薇刃架势） */
 export function ultSpec(stance) {

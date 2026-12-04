@@ -21,6 +21,7 @@ export class Slime {
     this.kbv = new THREE.Vector3();
     this.lift = { y: 0, v: 0 };
     this.tilt = { x: 0, z: 0, vx: 0, vz: 0 }; // 受击后仰的摇摆
+    this.hoverY = null;
     this.bound = 0;
     this.time = 0;
     this.center = new THREE.Vector3(0, 1.6, 0);
@@ -158,7 +159,10 @@ export class Slime {
     this.kb.addScaledVector(this.kbv, dt);
     this.kb.y = 0;
     // 挑空
-    this.lift.v -= 30 * dt;
+    if (this.hoverY != null) {
+      // 被托在半空（终结技的巨型蔷薇在脚下绽放时）
+      this.lift.v += ((this.hoverY - this.lift.y) * 40 - this.lift.v * 9) * dt;
+    } else this.lift.v -= 30 * dt;
     this.lift.y += this.lift.v * dt;
     if (this.lift.y < 0) {
       if (this.lift.v < -4) this.sq.v -= this.lift.v * 0.25;

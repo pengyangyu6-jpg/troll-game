@@ -153,7 +153,7 @@ export class Garden {
     scene.add(this.group);
     this.u = { uRing: { value: 0 }, uTime: { value: 0 }, uCenter: { value: new THREE.Vector2(GARDEN_CENTER.x, GARDEN_CENTER.z) } };
     this.ring = 0;
-    this.t0 = null;
+    this.anim = null;
     this.grown = false;
     this.mix = 0;
     this.time = 0;
@@ -453,49 +453,66 @@ transformed.x += (sin(uTime * 1.7 + aPh + aD * 0.4) * 0.14 + sin(uTime * 3.3 + a
   /** 开始变成花园（已经是花园时只做一次光波） */
   start(dur = 1.7) {
     this.group.visible = true;
-    this.t0 = this.time;
-    this.dur = dur;
     this.ringMesh.visible = true;
+    this.anim = { mode: this.grown ? 'pulse' : 'grow', t0: this.time, dur };
+  }
+  /** 花园收回：光环从外向里收，花丛、拱门、花架缩回地里，天色恢复 */
+  recede(dur = 1.8) {
+    if (!this.grown) return;
+    this.ringMesh.visible = true;
+    this.anim = { mode: 'recede', t0: this.time, dur };
+  }
+  get busy() {
+    return !!this.anim;
   }
 
   update(dt, sparks) {
     this.time += dt;
     this.u.uTime.value = this.time;
-    if (this.t0 !== null) {
-      const t = clamp((this.time - this.t0) / this.dur, 0, 1);
-      const r = (1 - (1 - t) ** 2.2) * (OUTER + 9);
-      const prevGrown = this.grown;
-      this.ring = this.grown ? Math.max(this.ring, r) : r;
-      this.u.uRing.value = this.grown ? OUTER + 60 : this.ring;
+    const A = this.anim;
+    if (A) {
+      const t = clamp((this.time - A.t0) / A.dur, 0, 1);
+      const full = OUTER + 9;
+      const r = A.mode === 'recede' ? (1 - t ** 1.6) * full : (1 - (1 - t) ** 2.2) * full;
       this.ringMesh.scale.setScalar(Math.max(0.01, r));
-      this.ringMat.opacity = 1 - smooth(0.7, 1, t);
+      this.ringMat.opacity = A.mode === 'recede' ? 1 - smooth(0.85, 1, t) : 1 - smooth(0.7, 1, t);
       if (sparks && t < 1 && dt > 0) {
         for (let k = 0; k < 26; k++) {
           const a = rnd() * Math.PI * 2;
           const p = new V3(GARDEN_CENTER.x + Math.cos(a) * r, 0.1, GARDEN_CENTER.z + Math.sin(a) * r);
-          sparks.emit(p, new V3(Math.cos(a) * rr(1, 3), rr(1, 3.5), Math.sin(a) * rr(1, 3)), { color: pick(['#ffd6e4', '#ffcf8a', '#ff8fb0', '#ffffff']), i: 3.2, size: rr(0.05, 0.1), life: rr(0.5, 1.0), stretch: 0.02, drag: 1.5 });
+          const out = A.mode === 'recede' ? -1 : 1;
+          sparks.emit(p, new V3(Math.cos(a) * rr(1, 3) * out, rr(1, 3.5), Math.sin(a) * rr(1, 3) * out), { color: pick(['#ffd6e4', '#ffcf8a', '#ff8fb0', '#ffffff']), i: 3.2, size: rr(0.05, 0.1), life: rr(0.5, 1.0), stretch: 0.02, drag: 1.5 });
         }
       }
-      if (!prevGrown) {
-        this.placeBushes(this.ring);
-        for (const s of this.rises) {
-          const g = outBack((this.ring - s.d) / 4);
-          s.obj.scale.set(1, Math.max(0.001, g), 1);
-        }
+      if (A.mode !== 'pulse') {
+        this.ring = r;
+        this.u.uRing.value = r;
+        this.placeBushes(r);
+        for (const s of this.rises) s.obj.scale.set(1, Math.max(0.001, outBack((r - s.d) / 4)), 1);
+        this.mix = smooth(4, OUTER - 4, r);
       }
-      this.mix = this.grown ? 1 : smooth(4, OUTER - 4, this.ring);
       if (t >= 1) {
-        this.t0 = null;
+        this.anim = null;
         this.ringMesh.visible = false;
-        if (!this.grown) {
+        if (A.mode === 'grow') {
           this.grown = true;
-          this.placeBushes(OUTER + 60);
+          this.ring = OUTER + 60;
+          this.u.uRing.value = this.ring;
+          this.placeBushes(this.ring);
           for (const s of this.rises) s.obj.scale.set(1, 1, 1);
-          this.u.uRing.value = OUTER + 60;
+          this.mix = 1;
+        } else if (A.mode === 'recede') {
+          this.grown = false;
+          this.ring = 0;
+          this.u.uRing.value = 0;
+          this.mix = 0;
+          this.group.visible = false;
+          for (const f of this.flies) f.b.visible = false;
         }
       }
     }
     // 蝴蝶
+    for (const f of this.flies) if (this.mix <= 0.6) f.b.visible = false;
     if (this.mix > 0.6) {
       for (const f of this.flies) {
         f.b.visible = true;

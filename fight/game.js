@@ -11,7 +11,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { Stickman, ACTIONS, HOME, retreatSpec, ultSpec, SWORD } from './stickman.js';
+import { Stickman, ACTIONS, HOME, retreatSpec, ultSpec, cageSpec, SWORD } from './stickman.js';
 import { Garden, GARDEN_CENTER } from './garden.js';
 import { RoseFX, SlashFX, Sparks, ScreenShader, ROSE_TINTS } from './fx.js';
 import { Slime } from './slime.js';
@@ -198,12 +198,12 @@ function bladePoint(u, J = stick.J) {
 /* ---------------- 游戏状态 ---------------- */
 const G = {
   time: 0, real: 0, hitstop: 0, slowT: 0, slowDur: 0, slowMin: 1,
-  eActive: false, eTimer: 0, eCd: 0, eStage: 0, eStageT: -9, eFx: null, ultCd: 0, ult: false, lineAngle: -0.035, lineX: 0.5, giant: null,
+  eActive: false, eTimer: 0, eCd: 0, eStage: 0, eStageT: -9, eFx: null, ultCd: 0, ult: false, lineAngle: -0.035, lineX: 0.5, giant: null, domainEnd: null, cageGrp: null, caging: false, domainSpent: false,
   combo: 0, lastNormalEnd: -9, queue: null, queueT: 0, locked: false,
   shake: 0, cine: null, timers: [], idleSince: 0, bindGrp: null, fxv: { dark: 0, tint: 0 },
   hits: 0, comboHitsT: -9, ready: false, paused: false, emitters: [], prevRoot: new V3(),
 };
-const E_DURATION = 20, E_CD = 4, ULT_CD = 14;
+const E_DURATION = 20, E_CD = 4, ULT_CD = 14, DOMAIN_DUR = 18;
 
 function timeScale() {
   if (G.slowT <= 0) return 1;
@@ -243,7 +243,7 @@ function press(kind) {
     if (busy || stick.stance === 'sheathed') return queue('e');
     startE();
   } else if (kind === 'ult') {
-    if (G.ultCd > 0) return pulse('#btnQ');
+    if (G.ultCd > 0 || (garden && (garden.grown || garden.busy)) || G.caging) return pulse('#btnQ');
     if (busy) return queue('ult');
     startUlt();
   }
@@ -271,21 +271,43 @@ function startAttack() {
   G.combo++;
 }
 function startUlt() {
+  G.domainSpent = false;
   G.ult = true;
   G.locked = true;
   G.queue = null;
   play('ult', ultSpec(G.eActive ? 'eguard' : 'guard'));
 }
+const CAGE_CINE = [
+  { t: 0.4, pos: [10.5, 3.0, 6.5], look: [0, 2.0, 1.6], fov: 44 },
+  { t: 2.3, pos: [9.6, 2.7, 6.0], look: [0, 2.0, 1.4], fov: 42 },
+  { t: 2.5, pos: [9.6, 2.7, 6.0], look: [0, 2.0, 1.4], fov: 38 },
+  { t: 3.2, pos: [10.2, 3.0, 6.4], look: [0, 2.0, 1.6], fov: 44 },
+];
+function startCage() {
+  // 庭园时间到：花园的蔷薇拼成菱形格子牢笼罩住敌人
+  G.domainEnd = null;
+  G.domainSpent = true;
+  G.caging = true;
+  G.locked = true;
+  G.queue = null;
+  slime.setBound(true);
+  G.cageGrp = rose.cage({ center: slime.center, offset: slime.group.position.clone(), radius: slime.radius, height: slime.height, radiusAt: (y, a) => slime.radiusAt(y, a) }, garden.bushes, { camPos: new V3(10.5, 3.0, 6.5) });
+  play('cageCmd', cageSpec(G.eActive ? 'eguard' : 'guard'));
+  startCine(CAGE_CINE, [3.0, 3.8]);
+  const c = slime.center.clone().add(slime.group.position).setY(0.1);
+  sparks.ring(c, 90, { r0: 6, speed: [-8, -6], colors: PC.rose.concat(PC.gold), i: 3.5, size: 0.06, life: [0.6, 0.75], drag: 0.4 });
+  toast('蔷薇庭园 · 牢笼');
+}
 const ULT_CINE = [
   { t: 0.3, pos: [3.6, 1.1, 10.2], look: [0, 2.4, 4.6], fov: 42 },
   { t: 0.72, pos: [3.2, 1.0, 9.6], look: [0, 2.0, 4.6], fov: 40 },
-  { t: 1.15, pos: [4.6, 4.2, 14], look: [0, 1.5, 2.5], fov: 46 },
-  { t: 2.2, pos: [0.5, 15.5, 31], look: [0, 0.5, -1], fov: 50 },
-  { t: 2.55, pos: [7.5, 5.2, 13.5], look: [0, 1.6, 0.5], fov: 42 },
+  { t: 1.15, pos: [4.8, 2.3, 13.2], look: [0, 1.7, 2.5], fov: 50 },
+  { t: 2.2, pos: [6.6, 2.3, 13.0], look: [0, 1.7, 0.5], fov: 50 },
+  { t: 2.55, pos: [7.5, 3.6, 13.5], look: [0, 1.6, 0.5], fov: 44 },
   { t: 3.95, pos: [7.0, 4.4, 12.0], look: [0, 1.8, 0.5], fov: 42 },
   { t: 4.3, pos: [6.0, 1.0, 9.5], look: [0, 3.6, 0.5], fov: 46 },
-  { t: 4.62, pos: [5.4, 2.0, 10.5], look: [0, 1.8, 0.5], fov: 42 },
-  { t: 5.4, pos: [5.6, 2.4, 11.2], look: [0, 1.8, 0.5], fov: 42 },
+  { t: 4.62, pos: [6.8, 2.7, 13.2], look: [0, 2.9, 0], fov: 46 },
+  { t: 5.4, pos: [7.0, 2.8, 13.6], look: [0, 2.8, 0], fov: 46 },
 ];
 function startE() {
   play('ecast');
@@ -535,7 +557,7 @@ function onEvent(ev) {
       // 跃起劈下：纵向斩线，巨型蔷薇在史莱姆脚下绽放后炸成花瓣
       const sc = slime.center.clone().add(slime.group.position);
       dealDamage(ev.dmg, 'crit', 1.6, { at: sc.clone().add(new V3(0, 1.6, 0)) });
-      Object.assign(G.fxv, { line: 1, flash: 0.6, split: 0.03, aberr: 0.03 });
+      Object.assign(G.fxv, { line: 1, flash: 0.38, split: 0.025, aberr: 0.022 });
       const sp = sc.clone().project(camera);
       G.lineAngle = Math.PI / 2 + 0.05;
       G.lineX = sp.x * 0.5 + 0.5;
@@ -545,13 +567,50 @@ function onEvent(ev) {
       slash.arc({ center: sc.clone().add(new V3(0, 0.5, 1.2)), U: new V3(0, 1, 0), V: new V3(0, 0, 1), radius: 4.5, span: Math.PI, width: 1.8, dur: 0.9, sweep: 0.1, core: '#ffffff', edge: '#ff2d5f', intensity: 3 });
       sparks.burst(sc, 220, { speed: [4, 15], colors: PC.hot.concat(PC.rose, PC.gold), i: 4.5, size: [0.03, 0.08], life: [0.5, 1.1], stretch: 0.035, drag: 2 });
       sparks.ring(sc.clone().setY(0.1), 140, { speed: [10, 17], colors: PC.rose.concat(PC.gold), i: 4, size: 0.08, life: [0.6, 1.0], lift: 0.5 });
+      // 把史莱姆托到半空，巨型蔷薇在它脚下完整绽开（不穿模）
+      slime.hoverY = 2.6;
       G.giant = spawnGiantRose(sc.clone().setY(0));
       after(1.15, () => {
         burstGiantRose();
+        slime.hoverY = null;
         slime.setBound(false);
         dealDamage(Math.round(ev.dmg * 0.42), 'crit', 1.4, { push: 1, at: sc.clone().add(new V3(0.8, 2.2, 0)) });
         rose.storm(camera, 1, { count: 260, roses: 18 });
       });
+      break;
+    }
+    case 'cageStrike': {
+      // 牢笼向内出刺：沿螺旋顺序一根接一根扎进去
+      const grp = G.cageGrp;
+      if (!grp) break;
+      const nodes = grp.nodes.slice().sort((a, b) => a.u - b.u || a.th - b.th).filter((_, k) => k % 2 === 0);
+      nodes.forEach((nd, k) => {
+        after(k * 0.036, () => {
+          if (!G.cageGrp) return;
+          const end = rose.cageSpear(grp, nd);
+          after(0.12, () => {
+            dealDamage(Math.round(rr(2600, 4200)), 'e', 0.25, { at: end.clone().add(new V3(0, 0.3, 0)) });
+            sparks.burst(end, 16, { speed: [2, 6], colors: PC.hot.concat(PC.rose), i: 4, size: [0.03, 0.06], life: [0.2, 0.4], stretch: 0.03, drag: 3 });
+            G.shake = Math.max(G.shake, 0.1);
+          });
+        });
+      });
+      break;
+    }
+    case 'cageFinal': {
+      const grp = G.cageGrp;
+      const sc = slime.center.clone().add(slime.group.position);
+      dealDamage(88888, 'crit', 1.3, { at: sc.clone().add(new V3(0, 1.4, 0)) });
+      if (grp) rose.scatter(grp, new V3(0.3, 1.6, 0.4));
+      G.cageGrp = null;
+      sparks.burst(sc, 200, { speed: [3, 12], colors: PC.hot.concat(PC.rose, PC.gold), i: 4, size: [0.03, 0.08], life: [0.5, 1.1], stretch: 0.03, drag: 1.8 });
+      sparks.ring(sc.clone().setY(0.1), 120, { speed: [9, 14], colors: PC.rose.concat(PC.gold), i: 4, size: 0.07, life: [0.5, 0.9], lift: 0.5 });
+      slash.flash(sc, 4, '#ffd0de', 0.35, 1.6);
+      Object.assign(G.fxv, { flash: 0.3, line: 0 });
+      G.hitstop = 0.12;
+      G.shake = 0.5;
+      slime.setBound(false);
+      after(0.9, () => garden.recede(1.8));
       break;
     }
     case 'land': {
@@ -625,6 +684,10 @@ function onActionEnd() {
   if (name === 'ult') {
     G.locked = false;
     G.ult = false;
+  }
+  if (name === 'cageCmd') {
+    G.locked = false;
+    G.caging = false;
     G.ultCd = ULT_CD;
   }
   if (name === 'ea2') {
@@ -795,16 +858,24 @@ function updateUI(rdt) {
   $('#hpText').textContent = `${Math.max(0, Math.round(slime.hp)).toLocaleString('en-US')} / ${slime.maxHp.toLocaleString('en-US')}`;
   const btnE = $('#btnE'), btnQ = $('#btnQ');
   btnE.style.setProperty('--cd', G.eActive ? 0 : G.eCd / E_CD);
-  btnQ.style.setProperty('--cd', G.ultCd / ULT_CD);
-  btnQ.classList.toggle('on', G.ult);
-  $('#cdQ').textContent = G.ultCd > 0 ? G.ultCd.toFixed(1) : '';
+  const domainLeft = G.domainEnd !== null ? Math.max(0, G.domainEnd - G.time) : 0;
+  const domainOn = (!!(garden && (garden.grown || garden.busy)) && !G.domainSpent) || G.caging;
+  btnQ.style.setProperty('--cd', domainOn ? 1 - domainLeft / DOMAIN_DUR : G.ultCd / ULT_CD);
+  btnQ.classList.toggle('on', G.ult || domainOn);
+  $('#cdQ').textContent = domainOn && domainLeft > 0 ? domainLeft.toFixed(0) : G.ultCd > 0 ? G.ultCd.toFixed(1) : '';
   btnE.classList.toggle('on', G.eActive);
   $('#cdE').textContent = G.eCd > 0 && !G.eActive ? G.eCd.toFixed(1) : '';
   const banner = $('#banner');
-  banner.hidden = !G.eActive && !G.ult;
+  banner.hidden = !G.eActive && !G.ult && !(G.domainEnd !== null || G.caging);
   if (G.ult) {
     $('#bannerText').textContent = '终结技 · 蔷薇庭园';
     $('#bannerBar').style.width = '100%';
+  } else if (G.caging) {
+    $('#bannerText').textContent = '蔷薇庭园 · 牢笼';
+    $('#bannerBar').style.width = '0%';
+  } else if (!G.eActive && G.domainEnd !== null) {
+    $('#bannerText').textContent = `蔷薇庭园 · 剩余 ${Math.ceil(domainLeft)} 秒`;
+    $('#bannerBar').style.width = `${(domainLeft / DOMAIN_DUR) * 100}%`;
   } else if (G.eActive) {
     $('#bannerText').textContent = G.eStage === 1 && !stick.busy && G.time - G.eStageT < 2.4 ? '再按普攻 · 终结「蔷薇缚」' : G.eStage === 2 ? '蔷薇缚 · 收刀' : '蔷薇刃 · 普攻变为「蔷薇连斩」';
     $('#bannerBar').style.width = `${(G.eTimer / E_DURATION) * 100}%`;
@@ -900,6 +971,8 @@ function step(rdt) {
   if (!G.ult) G.ultCd = Math.max(0, G.ultCd - dt);
   if (garden) {
     garden.update(dt, sparks);
+    if (garden.grown && !garden.busy && G.domainEnd === null && !G.caging && !G.domainSpent) G.domainEnd = G.time + DOMAIN_DUR;
+    if (G.domainEnd !== null && G.time >= G.domainEnd && !G.locked && (!stick.busy || stick.clip.spec.cancel !== undefined)) startCage();
     applyEnv(garden.mix);
     if (garden.grown && dt > 0) gardenAmbient(dt);
   }
