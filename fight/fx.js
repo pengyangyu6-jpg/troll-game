@@ -378,7 +378,7 @@ export class RoseFX {
     this.release(a);
   }
 
-  /* —— E：八个方向的蔷薇从画面外伸进来，缠上刀身，随后凋零 —— */
+  /* —— E：八条笔直的蔷薇藤从画面边缘伸进来，刺到刀身上，随后凋零 —— */
   enchantVines(base, tip, cam, o = {}) {
     const now = this.time;
     const fwd = cam.look.clone().sub(cam.pos).normalize();
@@ -390,38 +390,25 @@ export class RoseFX {
     const vines = [];
     const order = [0, 4, 2, 6, 1, 5, 3, 7];
     for (let i = 0; i < 8; i++) {
-      const ph = (i * Math.PI) / 4 + rr(-0.16, 0.16);
-      const start = cam.look.clone().addScaledVector(right, Math.cos(ph) * hw * rr(1.2, 1.4)).addScaledVector(up, Math.sin(ph) * hh * rr(1.2, 1.4)).addScaledVector(fwd, rr(-1, 2));
-      start.y = Math.max(start.y, -0.6);
-      // 接触点沿刀身分布，最后绕刀身缠约一圈
-      const f = 0.14 + 0.74 * (order[i] / 7);
-      const end = base.clone().addScaledVector(axis, BLn * f);
-      const rad = start.clone().sub(end);
-      rad.addScaledVector(axis, -rad.dot(axis)).normalize();
-      const b2 = new V3().crossVectors(axis, rad);
-      const approach = end.clone().addScaledVector(rad, rr(0.4, 0.6)).addScaledVector(axis, rr(-0.2, 0.2));
-      const dir = approach.clone().sub(start), dist = dir.length();
-      dir.normalize();
-      const perp = new V3().crossVectors(dir, fwd).normalize();
-      const w = rr(0.5, 1.0) * (rnd() < 0.5 ? -1 : 1);
-      const ctrl = [start];
-      for (const [t, k] of [[0.28, 1], [0.55, -0.7], [0.8, 0.35]]) ctrl.push(start.clone().addScaledVector(dir, dist * t).addScaledVector(perp, w * k).addScaledVector(up, rr(-0.25, 0.25)));
-      ctrl.push(approach);
-      const turn = rnd() < 0.5 ? -1 : 1, adv = rr(-0.25, 0.25);
-      for (let q = 0; q <= 9; q++) {
-        const a = (q / 9) * Math.PI * 2 * 0.95 * turn;
-        ctrl.push(end.clone().addScaledVector(axis, (adv * q) / 9).addScaledVector(rad, Math.cos(a) * 0.08).addScaledVector(b2, Math.sin(a) * 0.08));
-      }
-      const pts = curvy(ctrl, 0.07);
-      const v = new Vine(this.scene, pts, { r0: 0.085, r1: 0.022 });
-      v.start = now + rr(0, 0.07);
-      v.dur = rr(0.36, 0.46);
+      const ph = (i * Math.PI) / 4 + rr(-0.08, 0.08);
+      // 起点紧贴画面边缘外侧，一开始生长就能看到它从边缘伸进来
+      const start = cam.look.clone().addScaledVector(right, Math.cos(ph) * hw * 1.08).addScaledVector(up, Math.sin(ph) * hh * 1.08).addScaledVector(fwd, rr(-0.4, 0.8));
+      start.y = Math.max(start.y, -0.25);
+      const end = base.clone().addScaledVector(axis, BLn * (0.14 + 0.74 * (order[i] / 7)));
+      const dir = end.clone().sub(start), L = dir.length();
+      end.addScaledVector(dir, -0.05 / L); // 停在刀身表面
+      const pts = [];
+      const n = Math.max(12, Math.round(L / 0.07));
+      for (let k = 0; k <= n; k++) pts.push(start.clone().lerp(end, k / n));
+      const v = new Vine(this.scene, pts, { r0: 0.09, r1: 0.04 });
+      v.start = now + i * 0.03;
+      v.dur = o.dur ?? 0.75;
+      v.ease = 'quad';
       vines.push(v);
-      const coil = (v.L - 0.9) / v.L;
-      for (let s = rr(0.6, 1.2); s / v.L < coil - 0.06; s += rr(1.5, 2.0)) this.attach(v, pick(['open', 'open', 'half', 'bud']), s / v.L, toCam, { size: 0.95 });
-      for (let s = rr(0.9, 1.3); s / v.L < coil; s += rr(1.0, 1.3)) this.attach(v, 'leaf', s / v.L, toCam, { size: 0.85 });
+      for (let s2 = rr(0.9, 1.3); s2 < v.L - 0.6; s2 += rr(1.4, 1.9)) this.attach(v, pick(['open', 'open', 'half', 'bud']), s2 / v.L, toCam, { size: 0.95 });
+      for (let s2 = rr(0.5, 0.8); s2 < v.L - 0.4; s2 += rr(0.9, 1.2)) this.attach(v, 'leaf', s2 / v.L, toCam, { size: 0.85 });
     }
-    const grp = { kind: 'transient', vines, start: now, witherAt: now + (o.hold ?? 1.0), mode: 'grow', wd: 0.4, dd: 0.3, ddur: 0.5, spread: 0.12 };
+    const grp = { kind: 'transient', vines, start: now, witherAt: now + (o.hold ?? 1.2), mode: 'grow', wd: 0.4, dd: 0.3, ddur: 0.5, spread: 0.12 };
     this.groups.push(grp);
     return grp;
   }
@@ -525,13 +512,13 @@ export class RoseFX {
     for (const grp of this.groups) {
       for (const v of grp.vines) {
         const g = clamp((now - v.start) / v.dur, 0, 1);
-        const grow = outCubic(g);
+        const grow = v.ease === 'quad' ? 1 - (1 - g) * (1 - g) : outCubic(g);
         v.grow = grow;
         v.u.uGrow.value = grow * (1 + v.u.uTaper.value);
         if (this.sparks && g > 0 && g < 1 && this.dt > 0) {
           // 生长的藤蔓前端是一颗发光的“光头”，后面拖着光尘，引导视线跟着藤走
           const k = v.index(grow), P = v.pts[k], T = v.fr.T[k];
-          this.sparks.emit(P, T.clone().multiplyScalar(3), { color: '#ffd9e6', i: 7, size: 0.16, life: 0.09, stretch: 0.02 });
+          this.sparks.emit(P, T.clone().multiplyScalar(3), { color: '#ffd9e6', i: 7, size: v.ease === 'quad' ? 0.24 : 0.16, life: 0.09, stretch: 0.02 });
           for (let j = 0; j < 2; j++)
             this.sparks.emit(P.clone().add(new V3(rr(-0.08, 0.08), rr(-0.08, 0.08), rr(-0.08, 0.08))), new V3(rr(-0.4, 0.4), rr(-0.2, 0.6), rr(-0.4, 0.4)), { color: pick(['#ff5c8a', '#ffc9a0', '#ff8fb0']), i: 3.5, size: 0.045, life: rr(0.4, 0.8), tw: 0.6, drag: 1.5 });
         }
@@ -1060,14 +1047,14 @@ export class Sparks {
 /* ------------------------------------------------------------------ */
 export const ScreenShader = {
   uniforms: {
-    tDiffuse: { value: null }, uAspect: { value: 1 }, uLine: { value: 0 }, uLineW: { value: 0 }, uLineY: { value: 0.5 }, uAngle: { value: 0 }, uReveal: { value: 1 },
+    tDiffuse: { value: null }, uAspect: { value: 1 }, uLine: { value: 0 }, uLineW: { value: 0 }, uLineY: { value: 0.5 }, uLineX: { value: 0.5 }, uAngle: { value: 0 }, uReveal: { value: 1 },
     uSplit: { value: 0 }, uFlash: { value: 0 }, uAberr: { value: 0 }, uTint: { value: 0 }, uDark: { value: 0 }, uTime: { value: 0 },
   },
   vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-  fragmentShader: `uniform sampler2D tDiffuse; uniform float uAspect, uLine, uLineW, uLineY, uAngle, uReveal, uSplit, uFlash, uAberr, uTint, uDark, uTime; varying vec2 vUv;
+  fragmentShader: `uniform sampler2D tDiffuse; uniform float uAspect, uLine, uLineW, uLineY, uLineX, uAngle, uReveal, uSplit, uFlash, uAberr, uTint, uDark, uTime; varying vec2 vUv;
 void main(){
   vec2 uv = vUv;
-  vec2 p = vec2((uv.x - 0.5) * uAspect, uv.y - uLineY);
+  vec2 p = vec2((uv.x - uLineX) * uAspect, uv.y - uLineY);
   vec2 n = vec2(-sin(uAngle), cos(uAngle));
   vec2 td = vec2(cos(uAngle), sin(uAngle));
   float d = dot(p, n);

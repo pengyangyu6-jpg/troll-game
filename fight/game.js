@@ -1,7 +1,8 @@
 /*
  * game.js — 蔷薇剑士 vs 莓莓糰子
  *   J / 鼠标左键 / 普攻按钮：普攻（四连，收尾甩刀）
- *   E：蔷薇刃 —— 八方蔷薇从画面外伸来缠上刀身，刀被附魔；之后的普攻变为「蔷薇连斩」两段（第二段为终结技）
+ *   E：蔷薇刃 —— 八条笔直的蔷薇藤从画面边缘伸进来刺到刀上，刀被附魔；之后的普攻变为「蔷薇连斩」两段
+ *   Q（或 R）：终结技「蔷薇庭园」—— 场景变成生机盎然的蔷薇花园，四次瞬斩后跃起劈下，巨型蔷薇绽放
  */
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -10,7 +11,8 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { Stickman, ACTIONS, HOME, retreatSpec, SWORD } from './stickman.js';
+import { Stickman, ACTIONS, HOME, retreatSpec, ultSpec, SWORD } from './stickman.js';
+import { Garden, GARDEN_CENTER } from './garden.js';
 import { RoseFX, SlashFX, Sparks, ScreenShader, ROSE_TINTS } from './fx.js';
 import { Slime } from './slime.js';
 import { createPetalGeometry, getMaterials, mulberry32 } from '../roses/rose-vine.js';
@@ -46,12 +48,13 @@ scene.environmentIntensity = 0.45;
 
 const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 400);
 
-// 天空渐变
+// 天空渐变（终结技之后渐变成花园的蓝天）
+const SKY_U = { top: { value: new THREE.Color('#f4e6e6') }, mid: { value: new THREE.Color('#f6e2da') }, bot: { value: new THREE.Color('#efd2cc') } };
 {
   const g = new THREE.SphereGeometry(200, 32, 16);
   const m = new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false, fog: false,
-    uniforms: { top: { value: new THREE.Color('#f4e6e6') }, mid: { value: new THREE.Color('#f6e2da') }, bot: { value: new THREE.Color('#efd2cc') } },
+    uniforms: SKY_U,
     vertexShader: 'varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
     fragmentShader: 'uniform vec3 top, mid, bot; varying vec3 vP; void main(){ float h = vP.y; vec3 c = h > 0.0 ? mix(mid, top, pow(h, 0.6)) : mix(mid, bot, pow(-h, 0.5)); gl_FragColor = vec4(c, 1.0); }',
   });
@@ -130,10 +133,25 @@ Object.assign(sun.shadow.camera, { left: -11, right: 11, top: 11, bottom: -11, n
 sun.shadow.bias = -0.0004;
 sun.shadow.normalBias = 0.03;
 scene.add(sun);
-scene.add(new THREE.HemisphereLight(0xfdf1f0, 0xb39088, 0.6));
+const hemi = new THREE.HemisphereLight(0xfdf1f0, 0xb39088, 0.6);
+scene.add(hemi);
 const rim = new THREE.DirectionalLight(0xffc2d2, 1.8);
 rim.position.set(5, 6, -10);
 scene.add(rim);
+
+// 场景两套配色：试斩场 → 蔷薇花园
+const ENV = [
+  [SKY_U.top.value, '#f4e6e6', '#8ec9f2'], [SKY_U.mid.value, '#f6e2da', '#fdf0dc'], [SKY_U.bot.value, '#efd2cc', '#cfe3b8'],
+  [scene.fog.color, '#f0dcd6', '#e9f1e2'], [ground.material.color, '#eadbd3', '#7ea95a'],
+  [sun.color, '#fff0e2', '#fff1d2'], [hemi.color, '#fdf1f0', '#e8f3ff'], [hemi.groundColor, '#b39088', '#5d8a43'],
+].map(([c, a, b]) => ({ c, a: new THREE.Color(a), b: new THREE.Color(b) }));
+function applyEnv(k) {
+  for (const e of ENV) e.c.copy(e.a).lerp(e.b, k);
+  sun.intensity = lerp(2.1, 2.5, k);
+  hemi.intensity = lerp(0.6, 0.78, k);
+  scene.fog.near = lerp(24, 34, k);
+  scene.fog.far = lerp(70, 110, k);
+}
 
 /* ---------------- 后期 ---------------- */
 const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 });
@@ -154,6 +172,7 @@ const stick = new Stickman({ home: HOME, target });
 scene.add(stick.group);
 const rose = new RoseFX(scene);
 const slash = new SlashFX(scene);
+let garden = null; // 加载时建好
 const sparks = new Sparks(scene);
 rose.sparks = sparks;
 slash.sparks = sparks;
@@ -179,12 +198,12 @@ function bladePoint(u, J = stick.J) {
 /* ---------------- 游戏状态 ---------------- */
 const G = {
   time: 0, real: 0, hitstop: 0, slowT: 0, slowDur: 0, slowMin: 1,
-  eActive: false, eTimer: 0, eCd: 0, eStage: 0, eStageT: -9, eFx: null,
+  eActive: false, eTimer: 0, eCd: 0, eStage: 0, eStageT: -9, eFx: null, ultCd: 0, ult: false, lineAngle: -0.035, lineX: 0.5, giant: null,
   combo: 0, lastNormalEnd: -9, queue: null, queueT: 0, locked: false,
   shake: 0, cine: null, timers: [], idleSince: 0, bindGrp: null, fxv: { dark: 0, tint: 0 },
   hits: 0, comboHitsT: -9, ready: false, paused: false, emitters: [], prevRoot: new V3(),
 };
-const E_DURATION = 20, E_CD = 4;
+const E_DURATION = 20, E_CD = 4, ULT_CD = 14;
 
 function timeScale() {
   if (G.slowT <= 0) return 1;
@@ -223,6 +242,10 @@ function press(kind) {
     if (G.eActive || G.eCd > 0) return pulse('#btnE');
     if (busy || stick.stance === 'sheathed') return queue('e');
     startE();
+  } else if (kind === 'ult') {
+    if (G.ultCd > 0) return pulse('#btnQ');
+    if (busy) return queue('ult');
+    startUlt();
   }
 }
 function queue(k) {
@@ -247,6 +270,23 @@ function startAttack() {
   play(['n1', 'n2', 'n3', 'n4'][G.combo]);
   G.combo++;
 }
+function startUlt() {
+  G.ult = true;
+  G.locked = true;
+  G.queue = null;
+  play('ult', ultSpec(G.eActive ? 'eguard' : 'guard'));
+}
+const ULT_CINE = [
+  { t: 0.3, pos: [3.6, 1.1, 10.2], look: [0, 2.4, 4.6], fov: 42 },
+  { t: 0.72, pos: [3.2, 1.0, 9.6], look: [0, 2.0, 4.6], fov: 40 },
+  { t: 1.15, pos: [4.6, 4.2, 14], look: [0, 1.5, 2.5], fov: 46 },
+  { t: 2.2, pos: [0.5, 15.5, 31], look: [0, 0.5, -1], fov: 50 },
+  { t: 2.55, pos: [7.5, 5.2, 13.5], look: [0, 1.6, 0.5], fov: 42 },
+  { t: 3.95, pos: [7.0, 4.4, 12.0], look: [0, 1.8, 0.5], fov: 42 },
+  { t: 4.3, pos: [6.0, 1.0, 9.5], look: [0, 3.6, 0.5], fov: 46 },
+  { t: 4.62, pos: [5.4, 2.0, 10.5], look: [0, 1.8, 0.5], fov: 42 },
+  { t: 5.4, pos: [5.6, 2.4, 11.2], look: [0, 1.8, 0.5], fov: 42 },
+];
 function startE() {
   play('ecast');
   // 镜头移到主角右侧，刀身居中；蔷薇藤从这个画面的外面伸进来
@@ -257,7 +297,7 @@ function startE() {
   const look = bc.clone().lerp(R.clone().add(new V3(0, 1.6, 0)), 0.4);
   const pos = R.clone().addScaledVector(r, 6.2).addScaledVector(f, 1.7).add(new V3(0, 2.1, 0));
   const pos2 = R.clone().addScaledVector(r, 5.7).addScaledVector(f, 1.5).add(new V3(0, 2.0, 0));
-  startCine([{ t: 0.3, pos: pos.toArray(), look: look.toArray(), fov: 38 }, { t: 1.6, pos: pos2.toArray(), look: look.toArray(), fov: 37 }], [1.7, 2.4]);
+  startCine([{ t: 0.3, pos: pos.toArray(), look: look.toArray(), fov: 38 }, { t: 2.1, pos: pos2.toArray(), look: look.toArray(), fov: 37 }], [2.2, 2.9]);
   const w = widenFactor();
   G.eFx = { base: cur.base.clone(), tip: cur.tip.clone(), cam: { pos: look.clone().add(pos.clone().sub(look).multiplyScalar(w)), look, fov: 38, aspect: camera.aspect } };
 }
@@ -267,6 +307,8 @@ function runQueue() {
   if (k === 'attack') startAttack();
   else if (k === 'e') {
     if (!G.eActive && G.eCd <= 0) startE();
+  } else if (k === 'ult') {
+    if (G.ultCd <= 0) startUlt();
   }
 }
 function pulse(sel) {
@@ -331,14 +373,14 @@ function onEvent(ev) {
       for (let i = 0; i < 14; i++) rose.emitPetal(stick.pose.root.clone().add(new V3(0, 0.2, 0)), new V3(rr(-2, 2), rr(0.3, 2), rr(-2, 2)), { life: rr(1, 2) });
       break;
     case 'leap':
-      slash.ring(new V3(2.9, 0, 2.2), 2.2, '#ff8fab', 0.35);
+      slash.ring(stick.pose.root.clone().setY(0), 2.2, '#ff8fab', 0.35);
       sparks.burst(stick.pose.root.clone().add(new V3(0, 0.3, 0)), 50, { dir: new V3(0, 1, 0), spread: 0.7, speed: [3, 8], colors: PC.hot.concat(PC.rose), i: 4.5, size: [0.03, 0.06], life: [0.3, 0.6], stretch: 0.03, drag: 2.5 });
-      sparks.ring(new V3(2.9, 0.08, 2.2), 36, { speed: [4, 6], colors: PC.rose, i: 3.5, size: 0.05, life: [0.3, 0.5] });
+      sparks.ring(stick.pose.root.clone().setY(0.08), 36, { speed: [4, 6], colors: PC.rose, i: 3.5, size: 0.05, life: [0.3, 0.5] });
       G.emitters.push({ until: G.time + 0.5, fn: dashStreaks });
       break;
     case 'roseIn':
       if (G.eFx) {
-        rose.enchantVines(G.eFx.base, G.eFx.tip, G.eFx.cam, { hold: 0.78 });
+        rose.enchantVines(G.eFx.base, G.eFx.tip, G.eFx.cam, { hold: 1.25, dur: 0.75 });
         // 光点从四周汇向刀身，脚下一圈光向内收拢
         const mid = G.eFx.base.clone().lerp(G.eFx.tip, 0.5);
         sparks.converge(mid, 90, { r: [2.2, 4.2], colors: PC.opal.concat(PC.rose, PC.gold), i: 4, size: 0.05, life: 1.0, k: 16 });
@@ -451,6 +493,67 @@ function onEvent(ev) {
       G.eStage = 0;
       break;
     }
+    case 'ultStart': {
+      startCine(ULT_CINE, [5.4, 6.5]);
+      const tgt = bladePoint(0.6);
+      G.emitters.push({
+        until: G.time + 0.6,
+        fn: (dt) => {
+          tgt.copy(bladePoint(0.6));
+          sparks.converge(tgt, Math.ceil(150 * dt), { r: [2.5, 5], colors: PC.gold.concat(PC.rose, PC.hot), i: 4, size: 0.05, life: 0.9, k: 18, swirl: 1.4 });
+        },
+      });
+      break;
+    }
+    case 'plant': {
+      // 刀插入地面：光波扩散，花园从脚下长开
+      const p = J.tip.clone().setY(0.05);
+      garden.start(garden.grown ? 1.2 : 1.7);
+      sparks.ring(p, 130, { speed: [12, 20], colors: PC.hot.concat(PC.gold, PC.rose), i: 3.6, size: 0.08, life: [0.6, 1.0], lift: 0.6, drag: 0.8 });
+      sparks.burst(p, 90, { dir: new V3(0, 1, 0), spread: 0.8, speed: [4, 12], colors: PC.gold.concat(PC.hot), i: 3.8, size: [0.04, 0.08], life: [0.5, 1.1], stretch: 0.03, drag: 1.6 });
+      for (let i = 0; i < 70; i++) rose.emitPetal(p.clone().add(rv(0.5)), new V3(rr(-4, 4), rr(2, 7), rr(-4, 4)), { life: rr(2, 3.5), drag: 1, g: 0.5 });
+      slash.ring(p, 14, '#ffd0a0', 0.9);
+      slash.flash(p.clone().setY(0.6), 2.6, '#ffe0c0', 0.35, 1.6);
+      G.fxv.flash = 0.12;
+      G.shake = 0.4;
+      break;
+    }
+    case 'vortex': {
+      // 花园里的蔷薇放出光点和花瓣，旋转着涌向史莱姆
+      const sc = slime.center.clone().add(slime.group.position);
+      slime.setBound(true);
+      for (let k = 0; k < 46; k++) {
+        const b = pick(garden.bushes);
+        const from = new V3(b.x, b.h + 0.4, b.z), mid = from.clone().lerp(sc, 0.5).add(new V3(rr(-3, 3), rr(3, 6), rr(-3, 3)));
+        const path = (u) => from.clone().multiplyScalar((1 - u) * (1 - u)).addScaledVector(mid, 2 * u * (1 - u)).addScaledVector(sc, u * u);
+        sparks.stream(path, 6, { speed: [0.9, 1.4], colors: PC.gold.concat(PC.rose, PC.hot), i: 4, size: 0.06, spreadT: 0.4, life: 1.4, jitter: 0.08 });
+        for (let j = 0; j < 3; j++) rose.emitPetal(from.clone().add(rv(0.4)), sc.clone().sub(from).multiplyScalar(rr(0.35, 0.6)).add(new V3(0, rr(2, 4), 0)), { life: rr(1.4, 2.2), drag: 0.6, g: 1.6 });
+      }
+      break;
+    }
+    case 'ultFinal': {
+      // 跃起劈下：纵向斩线，巨型蔷薇在史莱姆脚下绽放后炸成花瓣
+      const sc = slime.center.clone().add(slime.group.position);
+      dealDamage(ev.dmg, 'crit', 1.6, { at: sc.clone().add(new V3(0, 1.6, 0)) });
+      Object.assign(G.fxv, { line: 1, flash: 0.6, split: 0.03, aberr: 0.03 });
+      const sp = sc.clone().project(camera);
+      G.lineAngle = Math.PI / 2 + 0.05;
+      G.lineX = sp.x * 0.5 + 0.5;
+      G.hitstop = 0.18;
+      G.shake = 0.65;
+      slowmo(0.35, 1.0);
+      slash.arc({ center: sc.clone().add(new V3(0, 0.5, 1.2)), U: new V3(0, 1, 0), V: new V3(0, 0, 1), radius: 4.5, span: Math.PI, width: 1.8, dur: 0.9, sweep: 0.1, core: '#ffffff', edge: '#ff2d5f', intensity: 3 });
+      sparks.burst(sc, 220, { speed: [4, 15], colors: PC.hot.concat(PC.rose, PC.gold), i: 4.5, size: [0.03, 0.08], life: [0.5, 1.1], stretch: 0.035, drag: 2 });
+      sparks.ring(sc.clone().setY(0.1), 140, { speed: [10, 17], colors: PC.rose.concat(PC.gold), i: 4, size: 0.08, life: [0.6, 1.0], lift: 0.5 });
+      G.giant = spawnGiantRose(sc.clone().setY(0));
+      after(1.15, () => {
+        burstGiantRose();
+        slime.setBound(false);
+        dealDamage(Math.round(ev.dmg * 0.42), 'crit', 1.4, { push: 1, at: sc.clone().add(new V3(0.8, 2.2, 0)) });
+        rose.storm(camera, 1, { count: 260, roses: 18 });
+      });
+      break;
+    }
     case 'land': {
       const e = G.eActive;
       sparks.ring(ev.pos.clone().setY(0.06), 30, { speed: [2.5, 4.5], colors: e ? PC.rose.concat(PC.gold) : ['#f3d9d2', '#ffffff', '#d7e4ff'], i: e ? 3 : 1.6, size: 0.05, life: [0.3, 0.5], lift: 0.4 });
@@ -497,6 +600,11 @@ function arcFor(kind, e) {
       sparks.burst(J.tip, 60, { dir: f, spread: 0.35, speed: [8, 17], colors: e ? PC.hot.concat(PC.rose) : PC.steel, i: 5, size: [0.03, 0.06], life: [0.25, 0.5], stretch: 0.04, drag: 3 });
       slash.ring(sc, 3.2, e ? '#ff5c86' : '#9fb4ff', 0.4);
       break;
+    case 'ult': {
+      const a = rnd() * Math.PI, U = new V3(Math.cos(a), Math.sin(a), 0);
+      slash.arc({ center: sc.clone().add(new V3(0, 0.2, 1.0)), U, V: new V3(0, 0, 1), radius: 2.6, span: Math.PI, width: 1.0, core, edge, intensity: 3 });
+      break;
+    }
     case 'pass':
       slash.arc({ center: sc.clone().setY(1.5), U: new V3(-1, 0, 0), V: new V3(0, 0, 1), radius: 2.15, span: Math.PI, width: 0.9, core, edge, intensity: 3.2 });
       break;
@@ -514,6 +622,11 @@ function onActionEnd() {
     if (!G.queue && !G.eActive) G.zanshinAt = G.time + (name === 'n4' ? 0.05 : 0.42);
   }
   if (name === 'ea1') G.eStageT = G.time;
+  if (name === 'ult') {
+    G.locked = false;
+    G.ult = false;
+    G.ultCd = ULT_CD;
+  }
   if (name === 'ea2') {
     G.locked = false;
     after(0.55, () => {
@@ -522,6 +635,47 @@ function onActionEnd() {
   }
   if (G.queue && G.real - G.queueT < 1.0) runQueue();
   else G.queue = null;
+}
+
+/* ---------------- 巨型蔷薇（终结技收尾） ---------------- */
+function spawnGiantRose(pos) {
+  const [pm, gm] = rose.pools.open.meshes;
+  const mat = pm.material.clone();
+  mat.color.set('#c8183c');
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(pm.geometry, mat), new THREE.Mesh(gm.geometry, gm.material));
+  g.position.copy(pos).setY(-1.05);
+  g.scale.setScalar(0.01);
+  scene.add(g);
+  return { g, t0: G.time, mat, burst: null };
+}
+function burstGiantRose() {
+  const gr = G.giant;
+  if (!gr) return;
+  gr.burst = G.time;
+  const c = gr.g.position.clone().setY(1.4);
+  for (let i = 0; i < 380; i++) {
+    const a = rnd() * Math.PI * 2, r = rr(1.5, 4.2);
+    const p = c.clone().add(new V3(Math.cos(a) * r, rr(-1, 1.6), Math.sin(a) * r));
+    rose.emitPetal(p, new V3(Math.cos(a), rr(0.4, 1.6), Math.sin(a)).multiplyScalar(rr(3, 9)), { tint: ROSE_TINTS[i % ROSE_TINTS.length], life: rr(2, 3.8), drag: 1, g: 0.6, size: rr(1, 1.6) });
+  }
+  sparks.burst(c, 200, { speed: [3, 12], colors: PC.hot.concat(PC.rose, PC.gold), i: 4, size: [0.04, 0.08], life: [0.6, 1.3], stretch: 0.03, drag: 1.6 });
+  Object.assign(G.fxv, { flash: 0.35, line: 0 });
+  G.shake = Math.max(G.shake, 0.4);
+}
+function updateGiantRose() {
+  const gr = G.giant;
+  if (!gr) return;
+  const t = G.time - gr.t0;
+  let s = 13 * (1 + 2.9 * (Math.min(t / 0.55, 1) - 1) ** 3 + 1.9 * (Math.min(t / 0.55, 1) - 1) ** 2);
+  gr.g.rotation.y = t * 0.6;
+  if (gr.burst !== null) s *= 1 - smooth(0, 0.22, G.time - gr.burst);
+  gr.g.scale.setScalar(Math.max(0.001, s));
+  if (gr.burst !== null && G.time - gr.burst > 0.25) {
+    scene.remove(gr.g);
+    gr.mat.dispose();
+    G.giant = null;
+  }
 }
 
 /* ---------------- 镜头 ---------------- */
@@ -639,13 +793,19 @@ function updateUI(rdt) {
   for (let i = floaters.length - 1; i >= 0; i--) if (floaters[i].t > floaters[i].life) floaters.splice(i, 1);
   $('#hpFill').style.width = `${(slime.hp / slime.maxHp) * 100}%`;
   $('#hpText').textContent = `${Math.max(0, Math.round(slime.hp)).toLocaleString('en-US')} / ${slime.maxHp.toLocaleString('en-US')}`;
-  const btnE = $('#btnE');
+  const btnE = $('#btnE'), btnQ = $('#btnQ');
   btnE.style.setProperty('--cd', G.eActive ? 0 : G.eCd / E_CD);
+  btnQ.style.setProperty('--cd', G.ultCd / ULT_CD);
+  btnQ.classList.toggle('on', G.ult);
+  $('#cdQ').textContent = G.ultCd > 0 ? G.ultCd.toFixed(1) : '';
   btnE.classList.toggle('on', G.eActive);
   $('#cdE').textContent = G.eCd > 0 && !G.eActive ? G.eCd.toFixed(1) : '';
   const banner = $('#banner');
-  banner.hidden = !G.eActive;
-  if (G.eActive) {
+  banner.hidden = !G.eActive && !G.ult;
+  if (G.ult) {
+    $('#bannerText').textContent = '终结技 · 蔷薇庭园';
+    $('#bannerBar').style.width = '100%';
+  } else if (G.eActive) {
     $('#bannerText').textContent = G.eStage === 1 && !stick.busy && G.time - G.eStageT < 2.4 ? '再按普攻 · 终结「蔷薇缚」' : G.eStage === 2 ? '蔷薇缚 · 收刀' : '蔷薇刃 · 普攻变为「蔷薇连斩」';
     $('#bannerBar').style.width = `${(G.eTimer / E_DURATION) * 100}%`;
   }
@@ -737,6 +897,13 @@ function step(rdt) {
     }
   }
   if (!G.eActive) G.eCd = Math.max(0, G.eCd - dt);
+  if (!G.ult) G.ultCd = Math.max(0, G.ultCd - dt);
+  if (garden) {
+    garden.update(dt, sparks);
+    applyEnv(garden.mix);
+    if (garden.grown && dt > 0) gardenAmbient(dt);
+  }
+  updateGiantRose();
   enchant.level += (enchant.target - enchant.level) * (1 - Math.exp(-rdt * (enchant.target > enchant.level ? 5 : 2.2)));
   stick.glow = enchant.level;
   for (const m of enchant.inlay) m.emissiveIntensity = 0.35 + enchant.level * (4.2 + 1.8 * Math.sin(G.real * 5));
@@ -783,8 +950,29 @@ function step(rdt) {
   // 斩线跟随斩击在画面中的高度
   const ly = new V3(0, 1.55, 0).add(slime.group.position).project(camera).y * 0.5 + 0.5;
   SU.uLineY.value = clamp(ly, 0.2, 0.8);
-  SU.uAngle.value = -0.035;
+  if (G.fxv.line < 0.01) {
+    G.lineAngle = -0.035;
+    G.lineX = 0.5;
+  }
+  SU.uAngle.value = G.lineAngle;
+  SU.uLineX.value = G.lineX;
   updateUI(rdt);
+}
+// 花园里一直有花瓣飘落、花丛间有细小的光点
+function gardenAmbient(dt) {
+  G.ambA = (G.ambA || 0) + dt * 5;
+  const fwd = camera.getWorldDirection(new V3()), right = new V3().crossVectors(fwd, new V3(0, 1, 0)).normalize();
+  while (G.ambA > 1) {
+    G.ambA -= 1;
+    const d = rr(4, 16), hw = d * Math.tan((camera.fov * Math.PI) / 360) * camera.aspect;
+    const p = camera.position.clone().addScaledVector(fwd, d).addScaledVector(right, rr(-1.1, 1.1) * hw);
+    p.y = rr(3, 7);
+    rose.emitPetal(p, new V3(rr(0.2, 0.8), rr(-0.6, -0.2), rr(-0.3, 0.3)), { life: rr(4, 6), drag: 0.9, g: 0.15, wind: new V3(0.6, -0.25, 0.2) });
+    if (garden.bushes.length) {
+      const b = pick(garden.bushes);
+      sparks.emit(new V3(b.x + rr(-1, 1), b.h * rr(0.6, 1.1), b.z + rr(-1, 1)), new V3(rr(-0.2, 0.2), rr(0.1, 0.4), rr(-0.2, 0.2)), { color: pick(PC.gold.concat(['#fff4c8'])), i: 3, size: 0.05, life: rr(1.5, 2.5), tw: 0.8, drag: 0.6 });
+    }
+  }
 }
 function render() {
   composer.render();
@@ -816,10 +1004,11 @@ addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (k === 'j' || k === ' ') press('attack');
   else if (k === 'e') press('e');
+  else if (k === 'q' || k === 'r') press('ult');
   else return;
   e.preventDefault();
 });
-for (const [id, kind] of [['#btnA', 'attack'], ['#btnE', 'e']])
+for (const [id, kind] of [['#btnA', 'attack'], ['#btnE', 'e'], ['#btnQ', 'ult']])
   $(id).addEventListener('pointerdown', (e) => {
     e.preventDefault();
     press(kind);
@@ -850,6 +1039,7 @@ canvas.addEventListener('dblclick', () => {
   try {
     const [mochiBuf, moonBuf] = await Promise.all([loadAsset('mochi'), loadAsset('moonrose')]);
     await slime.load(mochiBuf);
+    garden = new Garden(scene);
     try {
       const w = await loadMoonrose(moonBuf);
       stick.setWeapon(w.sword, w.sheath);
@@ -870,6 +1060,9 @@ requestAnimationFrame(frame);
 // 调试 / 自动测试用
 window.__fight = {
   G, stick, slime, rose, slash, sparks, enchant, camera, press, render, bloom, screen,
+  get garden() {
+    return garden;
+  },
   pause(b = true) {
     G.paused = b;
   },

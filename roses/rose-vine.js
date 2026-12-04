@@ -531,9 +531,10 @@ function addPedicel(P, start, d0, d1, len, R = 0.09) {
   return { end: pts[pts.length - 1], dir: fr.T[pts.length - 1] };
 }
 
+let SEG_LOD = false; // 生成长条模块时是否使用低模（大量摆放时用）
 function flowerAt(P, pal, r, end, dir, f) {
   const roll = new V3(rr(r, -1, 1), rr(r, -1, 1), rr(r, -1, 1));
-  addFlower(P, basisMatrix(end, dir, roll), { seed: (r() * 4294967296) >>> 0, ...f }, pal);
+  addFlower(P, basisMatrix(end, dir, roll), { seed: (r() * 4294967296) >>> 0, lod: SEG_LOD, ...f }, pal);
 }
 
 /** 伞房状花簇：中心一朵先开，其余在周围（花苞、半开）。 */
@@ -571,7 +572,7 @@ function leafOnStem(P, r, pts, fr, k, a, stemR, o) {
   const D = T.clone().multiplyScalar(Math.cos(lean)).addScaledVector(R, Math.sin(lean)).normalize();
   const face = new V3(rr(r, -0.25, 0.25), 0.55 + rr(r, -0.2, 0.2), 1).normalize();
   const M = basisMatrix(pts[k].clone().addScaledVector(R, stemR * 0.55), D, face);
-  addCompoundLeaf(P, M, o, r);
+  addCompoundLeaf(P, M, { lod: SEG_LOD, ...o }, r);
 }
 
 /** 侧枝：从主茎长出，末端是花簇，枝上带 1–2 片复叶。 */
@@ -784,7 +785,8 @@ function nearestIndex(pts, x) {
 /* 模块：中间段                                                          */
 /* ------------------------------------------------------------------ */
 
-export function createMiddleSegment({ seed = 1, palette = 'pink', length = MIDDLE_LENGTH } = {}) {
+export function createMiddleSegment({ seed = 1, palette = 'pink', length = MIDDLE_LENGTH, lod = false } = {}) {
+  SEG_LOD = lod;
   const r = mulberry32(hashSeed(seed, 101));
   const pal = getPalette(palette);
   const P = makeParts();
@@ -869,7 +871,8 @@ export function createMiddleSegment({ seed = 1, palette = 'pink', length = MIDDL
 /* 模块：收尾段                                                          */
 /* ------------------------------------------------------------------ */
 
-export function createEndSegment({ seed = 1, palette = 'pink', side = 'right' } = {}) {
+export function createEndSegment({ seed = 1, palette = 'pink', side = 'right', lod = false } = {}) {
+  SEG_LOD = lod;
   const r = mulberry32(hashSeed(seed, 202));
   const pal = getPalette(palette);
   const P = makeParts();
@@ -939,15 +942,15 @@ export function createEndSegment({ seed = 1, palette = 'pink', side = 'right' } 
 /* 简单拼接（用于检查接口）                                              */
 /* ------------------------------------------------------------------ */
 
-export function assembleGarland({ middles = 2, seed = 1, palette = 'pink' } = {}) {
+export function assembleGarland({ middles = 2, seed = 1, palette = 'pink', lod = false } = {}) {
   const g = new THREE.Group();
-  g.add(createEndSegment({ seed: seed * 31 + 7, palette, side: 'left' }));
+  g.add(createEndSegment({ seed: seed * 31 + 7, palette, side: 'left', lod }));
   for (let i = 0; i < middles; i++) {
-    const m = createMiddleSegment({ seed: seed * 17 + i * 101 + 3, palette });
+    const m = createMiddleSegment({ seed: seed * 17 + i * 101 + 3, palette, lod });
     m.position.x = i * MIDDLE_LENGTH;
     g.add(m);
   }
-  const right = createEndSegment({ seed: seed * 13 + 5, palette, side: 'right' });
+  const right = createEndSegment({ seed: seed * 13 + 5, palette, side: 'right', lod });
   right.position.x = middles * MIDDLE_LENGTH;
   g.add(right);
   g.userData = { kind: 'garland', middles, length: middles * MIDDLE_LENGTH };

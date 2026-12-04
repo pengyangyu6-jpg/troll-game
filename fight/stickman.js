@@ -773,19 +773,59 @@ export const ACTIONS = {
     ],
   },
 
-  // —— E：蔷薇刃 —— 刀竖举在身前，左手两指抚过刀身，八方蔷薇从画面外伸来缠上刀身
+  // —— E：蔷薇刃 —— 刀竖举在身前；八条笔直的蔷薇藤从画面边缘伸进来刺到刀上，左手再两指抚过刀身
   ecast: {
-    dur: 2.05, stance: 'eguard',
-    events: [{ t: 0.1, type: 'roseIn' }, { t: 0.58, type: 'eon' }],
+    dur: 2.6, stance: 'eguard',
+    events: [{ t: 0.32, type: 'roseIn' }, { t: 1.12, type: 'eon' }],
     keys: [
       { t: 0.12, yaw: 'face', rHand: [0.45, 1.1, 0.1], blade: [0.4, -0.6, -0.7], lGrip: 0, lHand: [-0.4, 1.3, 0.4], pelvisH: 1.25, twist: -0.3, lean: 0.12 },
       { t: 0.3, rHand: [0.18, 1.6, 0.55], blade: [0.12, 1, 0.22], edge: [0, -0.22, 1], lHand: [0.08, 1.95, 0.68], twist: 0.12, pelvisH: 1.4, lean: 0.03, side: 0, rFoot: [0.3, 0, 0.32], lFoot: [-0.32, 0, -0.3], ease: 'out' },
-      { t: 0.5, rHand: [0.18, 1.6, 0.55], lHand: [0.08, 1.95, 0.68] },
-      { t: 0.66, rHand: [0.18, 1.72, 0.55], pelvisH: 1.44, ease: 'out' },
-      { t: 1.0, lHand: [0.2, 2.75, 0.86], ease: 'soft' },
-      { t: 1.3, lHand: [-0.5, 2.25, 0.55], ease: 'out' },
-      { t: 1.55, rHand: [0.18, 1.68, 0.55], pelvisH: 1.42, ease: 'soft' },
-      { t: 2.05, idle: 'eguard' },
+      { t: 1.08, rHand: [0.18, 1.6, 0.55], lHand: [0.08, 1.95, 0.68], pelvisH: 1.39 },
+      { t: 1.2, rHand: [0.18, 1.72, 0.55], pelvisH: 1.45, ease: 'out' },
+      { t: 1.55, lHand: [0.2, 2.75, 0.86], ease: 'soft' },
+      { t: 1.85, lHand: [-0.5, 2.25, 0.55], ease: 'out' },
+      { t: 2.1, rHand: [0.18, 1.68, 0.55], pelvisH: 1.42, ease: 'soft' },
+      { t: 2.6, idle: 'eguard' },
+    ],
+  },
+
+  // —— 终结技（Q）：蔷薇庭园 —— 举刀、倒握插地 → 花园从脚下蔓延开 → 四次瞬斩 → 跃起劈下，巨型蔷薇绽放
+  ult: {
+    dur: 5.9, keepOut: 0, stance: 'guard', cine: 'ult',
+    trail: [[2.6, 3.95], [4.25, 4.62]], ghost: [[0.04, 0.26], [2.58, 3.96], [4.05, 4.28], [4.45, 4.6]],
+    events: [
+      { t: 0.05, type: 'ultStart' },
+      { t: 0.72, type: 'plant' },
+      { t: 2.42, type: 'vortex' },
+      { t: 2.7, type: 'hit', dmg: 6420, power: 0.4, kind: 'e', arc: 'ult' },
+      { t: 3.0, type: 'hit', dmg: 6880, power: 0.4, kind: 'e', arc: 'ult' },
+      { t: 3.3, type: 'hit', dmg: 7150, power: 0.4, kind: 'e', arc: 'ult' },
+      { t: 3.6, type: 'hit', dmg: 7690, power: 0.4, kind: 'e', arc: 'ult' },
+      { t: 4.08, type: 'leap' },
+      { t: 4.56, type: 'ultFinal', dmg: 268888 },
+    ],
+    keys: [
+      { t: 0.25, pos: [0, 0, 4.8], yaw: 'face', pelvisH: 1.42, lean: 0, twist: 0, side: 0, rHand: [0.1, 2.0, 0.4], blade: [0, 1, 0.1], edge: [0, 0, 1], lGrip: 1, insW: 0, ins: 0, lMouth: 0, sHold: 0, rFoot: [0.3, 0, 0.3], lFoot: [-0.3, 0, -0.3] },
+      { t: 0.55, rHand: [0.05, 2.78, 0.18], blade: [0, 1, -0.05], pelvisH: 1.52, lean: -0.1, ease: 'soft' },
+      { t: 0.62, rHand: [0.0, 2.55, 0.38], blade: [0, -1, 0.15], edge: [0, 0, -1], ease: 'snap' },
+      { t: 0.72, rHand: [0.0, 1.05, 0.72], blade: [0, -1, 0.2], pelvisH: 0.85, lean: 0.52, rFoot: [0.4, 0, 0.22], lFoot: [-0.35, 0, -0.6], ease: 'in2' },
+      { t: 2.3, rHand: [0.0, 1.1, 0.72], pelvisH: 0.9, lean: 0.48 },
+      { t: 2.55, pos: [0, 0, 4.6], rHand: [0.6, 1.3, 0.2], blade: [0.6, 0.1, -0.8], edge: [0, 0, 1], lGrip: 0, lHand: [-0.45, 1.4, 0.4], pelvisH: 1.08, lean: 0.38, twist: -0.6, ease: 'io' },
+      { t: 2.72, pos: [-3.4, 0, -1.2], yaw: 'path', rHand: [-0.7, 1.4, 0.45], blade: [-1, 0.0, 0.25], twist: 0.8, lHand: [0.5, 1.4, -0.5], ease: 'lin' },
+      { t: 2.86, yaw: 'face', rHand: [0.6, 1.35, 0.2], blade: [0.7, 0.1, -0.7], twist: -0.55, ease: 'out' },
+      { t: 3.02, pos: [3.5, 0, 0.9], yaw: 'path', rHand: [-0.7, 1.45, 0.45], blade: [-1, 0.1, 0.2], twist: 0.8, ease: 'lin' },
+      { t: 3.16, yaw: 'face', rHand: [0.6, 1.35, 0.2], blade: [0.7, 0.1, -0.7], twist: -0.55, ease: 'out' },
+      { t: 3.32, pos: [-2.4, 0, 3.4], yaw: 'path', rHand: [-0.7, 1.4, 0.45], blade: [-1, -0.1, 0.25], twist: 0.8, ease: 'lin' },
+      { t: 3.46, yaw: 'face', rHand: [0.6, 1.35, 0.2], blade: [0.7, 0.1, -0.7], twist: -0.55, ease: 'out' },
+      { t: 3.62, pos: [2.7, 0, -2.6], yaw: 'path', rHand: [-0.7, 1.45, 0.45], blade: [-1, 0.05, 0.2], twist: 0.8, ease: 'lin' },
+      { t: 3.95, yaw: 'face', rHand: [0.3, 1.2, 0.4], blade: [0.3, -0.4, 0.85], pelvisH: 0.95, lean: 0.45, twist: 0, ease: 'out' },
+      { t: 4.08, pelvisH: 0.82, lean: 0.5 },
+      { t: 4.32, pos: [0.3, 4.4, 0.7], yaw: 'face', rHand: [0.12, 2.6, -0.1], blade: [0.1, 0.55, -0.83], lGrip: 1, pelvisH: 1.3, lean: -0.2, rFoot: [0.3, 0.4, 0.3], lFoot: [-0.3, 0.25, -0.2], ease: 'out' },
+      { t: 4.42, rHand: [0.12, 2.65, -0.15], ease: 'soft' },
+      { t: 4.56, pos: [0, 0, 2.7], rHand: [-0.1, 1.0, 0.85], blade: [-0.15, -0.75, 0.62], pelvisH: 0.85, lean: 0.55, rFoot: [0.42, 0, 0.55], lFoot: [-0.45, 0, -0.55], ease: 'in2' },
+      { t: 4.95, pelvisH: 0.82, lGrip: 0, lHand: [-0.6, 1.2, -0.2] },
+      { t: 5.3, rHand: [0.72, 1.15, 0.45], blade: [0.55, -0.62, 0.55], pelvisH: 1.3, lean: 0.12, twist: -0.35, ease: 'snap' },
+      { t: 5.9, idle: 'guard' },
     ],
   },
 
@@ -873,6 +913,14 @@ export const ACTIONS = {
     ],
   },
 };
+
+/** 终结技结束时回到当前架势（附魔中回到蔷薇刃架势） */
+export function ultSpec(stance) {
+  const s = JSON.parse(JSON.stringify(ACTIONS.ult));
+  s.keys[s.keys.length - 1].idle = stance;
+  s.stance = stance;
+  return s;
+}
 
 /** 回原位：距离近就后撤两步，远就后跳 */
 export function retreatSpec(from, home, stance) {
