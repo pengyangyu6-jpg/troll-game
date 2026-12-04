@@ -1,6 +1,7 @@
 /*
  * slime.js — 莓莓糰子（用户提供的 Berry Mochi 模型）作为对手：
  * 自带 Idle / Hit / Hop 三段动画，另加受击闪白、果冻回弹、击退、被蔷薇束缚时的颤动。
+ * 同一个模型也用来生成场上的小糰子（cloneFrom），它们有自己的位置（home）、血量和月蚀印记。
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -10,6 +11,10 @@ const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 export class Slime {
   constructor(scale = 1.2) {
     this.scale = scale;
+    this.home = new THREE.Vector3(); // 站位（主糰子在原点）
+    this.mark = 0; // 月蚀印记剩余秒数
+    this.alive = true;
+    this.minion = false;
     this.group = new THREE.Group(); // 位置 / 击退
     this.body = new THREE.Group(); // 果冻形变
     this.group.add(this.body);
@@ -31,7 +36,17 @@ export class Slime {
 
   async load(buffer) {
     const gltf = await new GLTFLoader().parseAsync(buffer, '');
-    const root = gltf.scene;
+    this.src = { scene: gltf.scene.clone(true), animations: gltf.animations };
+    this.setup(gltf.scene, gltf.animations, true);
+    return this;
+  }
+  /** 用已加载的主糰子复制出一只小糰子 */
+  cloneFrom(main) {
+    this.minion = true;
+    this.setup(main.src.scene.clone(true), main.src.animations, false);
+    return this;
+  }
+  setup(root, animations, profile) {
     this.materials = [];
     root.traverse((o) => {
       if (!o.isMesh) return;
@@ -57,10 +72,10 @@ export class Slime {
     this.radius = Math.max(size.x, size.z) / 2;
     this.center.set(0, size.y * 0.47, 0);
 
-    this.buildProfile();
+    if (profile) this.buildProfile();
 
     this.mixer = new THREE.AnimationMixer(root);
-    const byName = Object.fromEntries(gltf.animations.map((c) => [c.name, c]));
+    const byName = Object.fromEntries(animations.map((c) => [c.name, c]));
     this.actions = {};
     for (const n of ['Idle', 'Hit', 'Hop']) {
       if (!byName[n]) continue;
@@ -78,7 +93,7 @@ export class Slime {
         e.action.crossFadeTo(this.actions.Idle, 0.18, false);
       }
     });
-    return this;
+    if (this.minion) this.mixer.update(Math.random() * 3);
   }
 
   /** 用射线测出身体在不同高度、方向上的半径，供蔷薇贴身缠绕 */
@@ -99,6 +114,7 @@ export class Slime {
   }
   /** 局部高度 y、方位角 a（atan2(z, x)）处的身体半径 */
   radiusAt(y, a) {
+    if (!this.prof) return this.radius * 0.9 * Math.sqrt(Math.max(0, 1 - ((y - this.center.y) / (this.height * 0.55)) ** 2));
     const { NY, NA, H, r } = this.prof;
     const fy = clamp((y / H) * NY - 0.5, 0, NY - 1.001), iy = Math.floor(fy), ty = fy - iy;
     let fa = ((a / (Math.PI * 2)) * NA) % NA;
@@ -134,6 +150,11 @@ export class Slime {
     }
     let reset = false;
     if (this.hp <= 0) {
+      if (this.minion) {
+        this.hp = 0;
+        this.alive = false;
+        return 'dead';
+      }
       this.hp = this.maxHp;
       reset = true;
     }
@@ -178,11 +199,14 @@ export class Slime {
     const tremble = this.bound ? 0.012 * Math.sin(this.time * 47) + 0.008 * Math.sin(this.time * 31) : 0;
     const s = clamp(this.sq.x, -0.3, 0.3);
     this.body.scale.set(this.scale * (1 - s * 0.55 + tremble), this.scale * (1 + s), this.scale * (1 - s * 0.55 - tremble));
-    this.group.position.set(this.kb.x, this.lift.y, this.kb.z);
+    this.group.position.set(this.home.x + this.kb.x, this.lift.y, this.home.z + this.kb.z);
+    this.mark = Math.max(0, this.mark - dt);
     // 闪白
     this.flash = Math.max(0, this.flash - dt * 5);
     const f = this.flash * this.flash;
     // 闪白保持在泛光阈值以下，避免整屏发雾
-    for (const m of this.materials || []) m.emissive.setRGB(f * 0.5, f * 0.4, f * 0.43);
+    // 带月蚀印记时微微透出紫光
+    const mk = this.mark > 0 ? 0.08 + 0.04 * Math.sin(this.time * 6) : 0;
+    for (const m of this.materials || []) m.emissive.setRGB(f * 0.5 + mk * 0.7, f * 0.4 + mk * 0.2, f * 0.43 + mk);
   }
 }

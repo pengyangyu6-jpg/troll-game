@@ -797,6 +797,14 @@ void main(){
   gl_FragColor = vec4(c, a * (0.08 + 0.92 * s * s));
 }`;
 
+// 暗色层：普通混合的暗红刀身，叠在发光层下面，浅色背景上也能看清「暗红」斩击
+const TRAIL_DARK_FS = `uniform vec3 uDark; uniform float uDA; varying float vAge; varying float vSide;
+void main(){
+  float a = pow(clamp(1.0 - vAge, 0.0, 1.0), 1.25);
+  float s = clamp(vSide, 0.0, 1.0);
+  gl_FragColor = vec4(uDark, a * uDA * smoothstep(0.0, 0.4, s) * (0.5 + 0.5 * s));
+}`;
+
 class Trail {
   constructor(scene, max = 90) {
     this.max = max;
@@ -822,14 +830,28 @@ class Trail {
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 5;
     scene.add(this.mesh);
+    this.darkMat = new THREE.ShaderMaterial({
+      uniforms: { uDark: { value: new THREE.Color('#2a0009') }, uDA: { value: 0.8 } },
+      vertexShader: TRAIL_VS, fragmentShader: TRAIL_DARK_FS, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    });
+    this.darkMesh = new THREE.Mesh(g, this.darkMat);
+    this.darkMesh.frustumCulled = false;
+    this.darkMesh.renderOrder = 4;
+    this.darkMesh.visible = false;
+    scene.add(this.darkMesh);
     this.life = 0.2;
     this.brk = true;
   }
-  style(core, edge, intensity, life) {
+  style(core, edge, intensity, life, dark = null, darkA = 0.8) {
     this.mat.uniforms.uCore.value.set(core);
     this.mat.uniforms.uEdge.value.set(edge);
     this.mat.uniforms.uInt.value = intensity;
     this.life = life;
+    this.darkMesh.visible = !!dark;
+    if (dark) {
+      this.darkMat.uniforms.uDark.value.set(dark);
+      this.darkMat.uniforms.uDA.value = darkA;
+    }
   }
   push(base, tip, time) {
     this.samples.push({ b: base.clone(), t: tip.clone().addScaledVector(tip.clone().sub(base), 0.04), time, brk: this.brk });
@@ -861,14 +883,21 @@ class Trail {
   }
 }
 
-const ARC_FS = `uniform vec3 uCore, uEdge; uniform float uHead, uFade, uInt; varying float vU; varying float vV;
+const ARC_FS = `uniform vec3 uCore, uEdge; uniform float uHead, uFade, uInt, uTail; varying float vU; varying float vV;
 void main(){
   if (vU > uHead) discard;
-  float tail = smoothstep(uHead - 1.05, uHead, vU);
+  float tail = smoothstep(uHead - uTail, uHead, vU);
   float edge = pow(clamp(vV, 0.0, 1.0), 2.5);
   vec3 c = mix(uEdge, uCore, pow(edge, 3.0)) * uInt * (0.4 + 2.2 * edge);
   float a = tail * (1.0 - uFade) * smoothstep(0.0, 0.06, vU) * (0.15 + 0.85 * edge);
   gl_FragColor = vec4(c, a);
+}`;
+const ARC_DARK_FS = `uniform vec3 uDark; uniform float uHead, uFade, uDA, uTail; varying float vU; varying float vV;
+void main(){
+  if (vU > uHead) discard;
+  float tail = smoothstep(uHead - uTail * 1.1, uHead, vU);
+  float a = tail * (1.0 - uFade) * smoothstep(0.0, 0.05, vU) * smoothstep(0.0, 0.55, vV) * uDA;
+  gl_FragColor = vec4(uDark, a);
 }`;
 const ARC_VS = `attribute float aU; attribute float aV; varying float vU; varying float vV;
 void main(){ vU = aU; vV = aV; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
@@ -893,11 +922,11 @@ export class SlashFX {
     this.flareTex = new THREE.CanvasTexture(c);
   }
   /** 新月形斩击：center 圆心，U 起始方向，V 前进方向（与 U 垂直），span 弧度 */
-  arc({ center, U, V, radius, span, width, dur = 0.42, sweep = 0.11, core = '#ffffff', edge = '#ff3a6a', intensity = 3 }) {
-    const M = 80, pos = [], au = [], av = [], idx = [];
+  arc({ center, U, V, radius, span, width, dur = 0.42, sweep = 0.11, core = '#ffffff', edge = '#ff3a6a', intensity = 3, dark = null, darkA = 0.75, ring = false, tail = 1.05, sparks = 1 }) {
+    const M = ring ? 128 : 80, pos = [], au = [], av = [], idx = [];
     for (let i = 0; i <= M; i++) {
       const u = i / M, th = u * span, d = U.clone().multiplyScalar(Math.cos(th)).addScaledVector(V, Math.sin(th));
-      const w = width * Math.pow(Math.sin(Math.PI * clamp(u * 0.92 + 0.08, 0, 1)), 0.6);
+      const w = ring ? width * (0.55 + 0.45 * Math.sin(Math.PI * u)) * Math.min(1, u * 14) : width * Math.pow(Math.sin(Math.PI * clamp(u * 0.92 + 0.08, 0, 1)), 0.6);
       const a = center.clone().addScaledVector(d, radius - w), b = center.clone().addScaledVector(d, radius + w * 0.12);
       pos.push(a.x, a.y, a.z, b.x, b.y, b.z);
       au.push(u, u);
@@ -910,16 +939,27 @@ export class SlashFX {
     g.setAttribute('aV', new THREE.Float32BufferAttribute(av, 1));
     g.setIndex(idx);
     const mat = new THREE.ShaderMaterial({
-      uniforms: { uCore: { value: new THREE.Color(core) }, uEdge: { value: new THREE.Color(edge) }, uHead: { value: 0 }, uFade: { value: 0 }, uInt: { value: intensity } },
+      uniforms: { uCore: { value: new THREE.Color(core) }, uEdge: { value: new THREE.Color(edge) }, uHead: { value: 0 }, uFade: { value: 0 }, uInt: { value: intensity }, uTail: { value: tail } },
       vertexShader: ARC_VS, fragmentShader: ARC_FS, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
     });
     const mesh = new THREE.Mesh(g, mat);
     mesh.frustumCulled = false;
     mesh.renderOrder = 6;
     this.scene.add(mesh);
-    this.arcs.push({ mesh, mat, t0: this.time, dur, sweep });
-    if (this.sparks) {
-      const n = Math.round(24 + radius * 6);
+    const rec = { mesh, mat, t0: this.time, dur, sweep };
+    if (dark) {
+      const dm = new THREE.ShaderMaterial({
+        uniforms: { uDark: { value: new THREE.Color(dark) }, uHead: mat.uniforms.uHead, uFade: mat.uniforms.uFade, uDA: { value: darkA }, uTail: mat.uniforms.uTail },
+        vertexShader: ARC_VS, fragmentShader: ARC_DARK_FS, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      });
+      rec.dark = new THREE.Mesh(g, dm);
+      rec.dark.frustumCulled = false;
+      rec.dark.renderOrder = 5;
+      this.scene.add(rec.dark);
+    }
+    this.arcs.push(rec);
+    if (this.sparks && sparks > 0) {
+      const n = Math.round((24 + radius * 6) * sparks);
       for (let j = 0; j < n; j++) {
         const u = rnd(), th = u * span, d = U.clone().multiplyScalar(Math.cos(th)).addScaledVector(V, Math.sin(th));
         const tan = U.clone().multiplyScalar(-Math.sin(th)).addScaledVector(V, Math.cos(th));
@@ -957,6 +997,10 @@ export class SlashFX {
         this.scene.remove(a.mesh);
         a.mesh.geometry.dispose();
         a.mat.dispose();
+        if (a.dark) {
+          this.scene.remove(a.dark);
+          a.dark.material.dispose();
+        }
         a.done = true;
       }
     }
@@ -1199,26 +1243,82 @@ export const ScreenShader = {
   uniforms: {
     tDiffuse: { value: null }, uAspect: { value: 1 }, uLine: { value: 0 }, uLineW: { value: 0 }, uLineY: { value: 0.5 }, uLineX: { value: 0.5 }, uAngle: { value: 0 }, uReveal: { value: 1 },
     uSplit: { value: 0 }, uFlash: { value: 0 }, uAberr: { value: 0 }, uTint: { value: 0 }, uDark: { value: 0 }, uTime: { value: 0 },
+    // 斷界：画面沿斩线真正裂开（uGap 裂缝宽、uShift 沿线错位、uTilt 两半各自微转），uShatter 玻璃碎裂，uDesat 去色（保留红色）
+    uGap: { value: 0 }, uShift: { value: 0 }, uTilt: { value: 0 }, uDesat: { value: 0 }, uShatter: { value: 0 }, uSeed: { value: 0 },
+    // 蓄力时的空间扭曲（以 uWarpC 为中心的涟漪与向内收缩）
+    uWarp: { value: 0 }, uWarpC: { value: new THREE.Vector2(0.5, 0.5) }, uRevDir: { value: 0 },
   },
   vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-  fragmentShader: `uniform sampler2D tDiffuse; uniform float uAspect, uLine, uLineW, uLineY, uLineX, uAngle, uReveal, uSplit, uFlash, uAberr, uTint, uDark, uTime; varying vec2 vUv;
+  fragmentShader: `uniform sampler2D tDiffuse; uniform float uAspect, uLine, uLineW, uLineY, uLineX, uAngle, uReveal, uSplit, uFlash, uAberr, uTint, uDark, uTime;
+uniform float uGap, uShift, uTilt, uDesat, uShatter, uSeed, uWarp, uRevDir; uniform vec2 uWarpC; varying vec2 vUv;
+vec2 hash2(vec2 p){ p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3))); return fract(sin(p) * 43758.5453); }
+// x: 到最近裂纹的距离（F2-F1），yz: 所在碎片的随机数
+vec3 vor(vec2 x){
+  vec2 n = floor(x), f = fract(x);
+  float d1 = 8.0, d2 = 8.0; vec2 id = vec2(0.0);
+  for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+    vec2 g = vec2(float(i), float(j)), o = hash2(n + g + uSeed), r = g + o - f;
+    float d = dot(r, r);
+    if (d < d1) { d2 = d1; d1 = d; id = n + g; } else if (d < d2) d2 = d;
+  }
+  return vec3(sqrt(d2) - sqrt(d1), hash2(id + 3.7));
+}
 void main(){
   vec2 uv = vUv;
+  if (uWarp > 0.0) {
+    vec2 q = (uv - uWarpC) * vec2(uAspect, 1.0);
+    float r = length(q);
+    vec2 dir = r > 1e-4 ? q / r : vec2(0.0);
+    float rip = sin(r * 42.0 - uTime * 16.0) * exp(-r * 2.4);
+    uv += dir * (rip * 0.010 + exp(-r * 4.0) * 0.035) * uWarp / vec2(uAspect, 1.0);
+  }
   vec2 p = vec2((uv.x - uLineX) * uAspect, uv.y - uLineY);
   vec2 n = vec2(-sin(uAngle), cos(uAngle));
   vec2 td = vec2(cos(uAngle), sin(uAngle));
   float d = dot(p, n);
-  uv += vec2(td.x / uAspect, td.y) * uSplit * sign(d);
-  uv.y += uSplit * 0.35 * sign(d);
+  float sd = d >= 0.0 ? 1.0 : -1.0;
+  uv += vec2(td.x / uAspect, td.y) * uSplit * sd;
+  uv.y += uSplit * 0.35 * sd;
+  float hg = uGap * 0.5, inVoid = 0.0;
+  if (uGap > 0.0 || abs(uShift) > 0.0 || abs(uTilt) > 0.0) {
+    inVoid = 1.0 - step(hg, abs(d));
+    vec2 q = p - sd * (n * hg + td * uShift);
+    float an = -sd * uTilt;
+    q = vec2(cos(an) * q.x - sin(an) * q.y, sin(an) * q.x + cos(an) * q.y);
+    uv = vec2(q.x / uAspect + uLineX, q.y + uLineY);
+  }
+  vec3 vc = vec3(1.0, 0.5, 0.5);
+  if (uShatter > 0.0) {
+    vc = vor(vec2(uv.x * uAspect, uv.y) * 4.2);
+    uv += (vc.yz - 0.5) * 0.045 * uShatter;
+  }
   vec2 c = uv - 0.5;
   vec3 col;
   col.r = texture2D(tDiffuse, uv + c * uAberr).r;
   col.g = texture2D(tDiffuse, uv).g;
   col.b = texture2D(tDiffuse, uv - c * uAberr).b;
-  col *= 1.0 - uDark * 0.5;
+  float lum = dot(col, vec3(0.299, 0.587, 0.114));
+  // 去色时只留下高饱和的血红（花瓣、剑光），粉色的糰子也一起褪成灰
+  float keep = smoothstep(0.8, 0.94, (col.r - min(col.g, col.b)) / max(col.r, 1e-3)) * step(max(col.g, col.b), col.r);
+  col = mix(col, vec3(lum) * vec3(0.92, 0.9, 0.96), uDesat * (1.0 - keep));
+  col *= max(0.2, 1.0 - uDark * 0.5);
   float vig = smoothstep(0.35, 1.05, length(c * vec2(uAspect, 1.0)) / max(uAspect, 1.0) * 1.6);
   col = mix(col, col * vec3(0.55, 0.08, 0.16), vig * uTint);
-  float rv = step(1.0 - uReveal, uv.x);
+  if (inVoid > 0.5) {
+    // 裂缝里是虚空：近黑的暗红，几缕顺着斩线流动的细剑气，切口边缘发烫
+    float e = abs(d) / max(hg, 1e-4);
+    float al = dot(p, td);
+    float st = pow(0.5 + 0.5 * sin(d * 520.0 + sin(al * 5.0 - uTime * 2.0) * 2.5), 30.0);
+    st *= 0.5 + 0.5 * sin(al * 9.0 - uTime * 11.0 + d * 90.0);
+    col = mix(vec3(0.01, 0.0, 0.004), vec3(0.3, 0.0, 0.045), pow(e, 2.5)) + vec3(0.75, 0.03, 0.12) * st * (1.0 - e * 0.6) + vec3(2.2, 0.1, 0.26) * pow(e, 20.0);
+  }
+  if (uGap > 0.0) col += vec3(2.4, 0.18, 0.34) * exp(-abs(abs(d) - hg) / 0.003) * min(1.0, uGap * 60.0);
+  if (uShatter > 0.0) {
+    float edge = 1.0 - smoothstep(0.0, 0.03, vc.x);
+    col *= 1.0 + (vc.y - 0.5) * 0.45 * uShatter;
+    col += (vec3(0.9, 0.75, 0.8) + vec3(1.2, 0.05, 0.2) * vc.z) * edge * uShatter;
+  }
+  float rv = uRevDir > 0.5 ? step(vUv.x, uReveal) : step(1.0 - uReveal, vUv.x);
   float w = mix(0.0025, 0.03, uLineW);
   float glow = exp(-abs(d) / w) * uLine * rv;
   float core = exp(-abs(d) / (w * 0.12)) * uLine * rv;
@@ -1227,3 +1327,305 @@ void main(){
   gl_FragColor = vec4(col, 1.0);
 }`,
 };
+
+/* ------------------------------------------------------------------ */
+/* 地面：环形斩痕、纵向裂地、碎石、尘土                                    */
+/* ------------------------------------------------------------------ */
+const DECAL_VS = 'varying vec2 vL; void main(){ vL = position.xz; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }';
+const DECAL_COMMON = `
+float h1(float n){ return fract(sin(n) * 43758.5453); }
+float vn(float x){ float i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f); return mix(h1(i + uSeed), h1(i + 1.0 + uSeed), f); }
+vec2 hash2(vec2 p){ p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3))); return fract(sin(p) * 43758.5453); }
+vec2 vEdge(vec2 x){
+  vec2 n = floor(x), f = fract(x); float d1 = 8.0, d2 = 8.0; vec2 id = vec2(0.0);
+  for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+    vec2 g = vec2(float(i), float(j)), r = g + hash2(n + g + uSeed) - f; float d = dot(r, r);
+    if (d < d1) { d2 = d1; d1 = d; id = n + g; } else if (d < d2) d2 = d;
+  }
+  return vec2(sqrt(d2) - sqrt(d1), hash2(id).x);
+}`;
+// 环形斩痕：沿挥动方向逐渐“划”出来；中间一道红热的刃口，两侧焦黑、边缘参差
+const SCAR_FS = `uniform float uRin, uRout, uStart, uDir, uReveal, uHeat, uAlpha, uSeed; varying vec2 vL;
+${DECAL_COMMON}
+void main(){
+  float r = length(vL), a = atan(vL.y, vL.x);
+  float prog = mod((a - uStart) * uDir, 6.2831853) / 6.2831853;
+  if (prog > uReveal) discard;
+  float v = (r - uRin) / (uRout - uRin);
+  float wob = (vn(a * 5.0 + 3.0) - 0.5) * 0.16;
+  float c0 = 0.5 + wob;
+  float w0 = 0.075 + 0.06 * vn(a * 23.0);
+  float d0 = abs(v - c0) / w0;
+  float cut = 1.0 - smoothstep(0.55, 1.0, d0);
+  // 主斩痕两侧各一道断续的细划痕
+  float s1 = (1.0 - smoothstep(0.4, 1.0, abs(v - c0 + 0.21 + wob * 0.4) / 0.028)) * step(0.35, vn(a * 13.0 + 7.0));
+  float s2 = (1.0 - smoothstep(0.4, 1.0, abs(v - c0 - 0.23) / 0.022)) * step(0.45, vn(a * 17.0 + 2.0));
+  float scorch = exp(-pow((v - c0) / 0.28, 2.0)) * 0.28;
+  float lead = smoothstep(uReveal - 0.2, uReveal, prog) * step(uReveal, 0.999);
+  float core = exp(-d0 * d0 * 3.0) * cut;
+  float mask = max(cut, max(s1 * 0.75, s2 * 0.6));
+  float alpha = max(mask * 0.9, scorch) * uAlpha;
+  if (alpha < 0.004) discard;
+  vec3 col = mix(vec3(0.3, 0.13, 0.12), vec3(0.08, 0.012, 0.02), mask) + vec3(3.4, 0.22, 0.38) * (core + (s1 + s2) * 0.35) * (uHeat + lead * 1.6);
+  gl_FragColor = vec4(col, alpha);
+}`;
+// 纵向裂地：冲击点一圈放射状裂纹的焦坑，一条参差的主裂缝向前延伸，两侧有分叉细缝，缝里透出红热
+const CRACK_FS = `uniform float uLen, uR0, uReveal, uHeat, uAlpha, uSeed; varying vec2 vL;
+${DECAL_COMMON}
+void main(){
+  float x = vL.x, z = vL.y;
+  float front = uReveal * uLen;
+  if (z > front) discard;
+  float xc = ((vn(z * 0.8) - 0.5) * 0.9 + (vn(z * 2.9 + 7.0) - 0.5) * 0.4 + (vn(z * 8.0 + 3.0) - 0.5) * 0.14) * smoothstep(0.0, 1.6, z);
+  float taper = 1.0 - smoothstep(uLen * 0.55, uLen, z);
+  float wm = (0.4 - 0.26 * clamp(z / uLen, 0.0, 1.0)) * taper + 0.012;
+  float dm = abs(x - xc);
+  float mainC = (1.0 - smoothstep(wm * 0.45, wm, dm)) * step(0.0, z);
+  float lip = (1.0 - smoothstep(wm, wm * 2.6, dm)) * step(0.0, z) * taper;
+  vec2 ve = vEdge(vL * vec2(1.4, 0.9));
+  float near = exp(-dm * dm / 0.8) * taper * step(0.0, z);
+  float fis = (1.0 - smoothstep(0.025, 0.07 + 0.05 * near, ve.x)) * near * step(0.3, ve.y);
+  float rc = length(vL);
+  float crater = 1.0 - smoothstep(uR0 * 0.55, uR0, rc);
+  vec2 ve2 = vEdge(vec2(atan(vL.y, vL.x) * 2.2, log(rc + 0.25) * 3.2));
+  float radial = (1.0 - smoothstep(0.02, 0.08, ve2.x)) * (1.0 - smoothstep(uR0 * 0.7, uR0 * 1.35, rc));
+  float crack = clamp(max(mainC, max(fis * 0.85, radial * 0.9)), 0.0, 1.0);
+  float inner = mainC * (1.0 - smoothstep(0.0, wm * 0.5, dm));
+  float hot = uHeat * (inner * 1.4 + fis * 0.45 + radial * 0.6) * (0.55 + 0.45 * smoothstep(front - 3.0, front, z) + crater * 0.5);
+  vec3 col = mix(vec3(0.3, 0.16, 0.15), vec3(0.05, 0.01, 0.015), max(crack, crater * 0.55)) + vec3(3.8, 0.3, 0.26) * hot;
+  float a = max(crack, max(crater * 0.4, lip * 0.45));
+  gl_FragColor = vec4(col, a * uAlpha);
+}`;
+
+export class GroundFX {
+  constructor(scene) {
+    this.scene = scene;
+    this.decals = [];
+    this.time = 0;
+    // 碎石
+    const rg = new THREE.IcosahedronGeometry(1, 0);
+    rg.computeVertexNormals();
+    this.rockMax = 260;
+    this.rocks = new THREE.InstancedMesh(rg, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0.02, flatShading: true }), this.rockMax);
+    this.rocks.castShadow = true;
+    this.rocks.frustumCulled = false;
+    this.rocks.count = 0;
+    this.rocks.setColorAt(0, new THREE.Color());
+    scene.add(this.rocks);
+    this.R = [];
+    // 尘土（普通混合，浅色背景上也看得见）
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    const g = c.getContext('2d');
+    const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    gr.addColorStop(0, 'rgba(255,255,255,0.9)');
+    gr.addColorStop(0.5, 'rgba(255,255,255,0.35)');
+    gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr;
+    g.fillRect(0, 0, 64, 64);
+    this.dustTex = new THREE.CanvasTexture(c);
+    this.dust = [];
+  }
+  /** 环形斩痕。center 地面圆心；start 起始方位角（atan2(z,x)）；dir ±1 挥动方向；reveal 划完所需秒数 */
+  ring(center, { rIn = 1.8, rOut = 3.4, start = 0, dir = -1, reveal = 0.3, heat = 1, life = 7, seed = rnd() * 50 } = {}) {
+    const geo = new THREE.RingGeometry(rIn, rOut, 128, 1);
+    geo.rotateX(-Math.PI / 2);
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { uRin: { value: rIn }, uRout: { value: rOut }, uStart: { value: start }, uDir: { value: dir }, uReveal: { value: 0 }, uHeat: { value: heat }, uAlpha: { value: 1 }, uSeed: { value: seed } },
+      vertexShader: DECAL_VS, fragmentShader: SCAR_FS, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+    });
+    return this.addDecal(geo, mat, center, 0, { reveal, heat, life });
+  }
+  /** 纵向裂地：从 start 沿 dir 延伸 len 米 */
+  crack(start, dir, { len = 11, width = 3.2, r0 = 1.9, reveal = 0.28, heat = 1.4, life = 9, decay = 0.55, seed = rnd() * 50 } = {}) {
+    const geo = new THREE.PlaneGeometry(width, len + r0 * 1.4, 1, 1);
+    geo.rotateX(-Math.PI / 2);
+    geo.translate(0, 0, (len - r0 * 1.4) / 2);
+    // PlaneGeometry 旋转后局部 z 与世界 -y 对应：翻转 z 让 +z 指向前方
+    geo.scale(1, 1, -1);
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { uLen: { value: len }, uR0: { value: r0 }, uReveal: { value: 0 }, uHeat: { value: heat }, uAlpha: { value: 1 }, uSeed: { value: seed } },
+      vertexShader: DECAL_VS.replace('vL = position.xz', 'vL = vec2(position.x, -position.z)'), fragmentShader: CRACK_FS, transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
+    });
+    return this.addDecal(geo, mat, start, Math.atan2(-dir.x, -dir.z), { reveal, heat, life, decay });
+  }
+  addDecal(geo, mat, pos, rotY, o) {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(pos.x, 0.018 + this.decals.length * 0.0004, pos.z);
+    m.rotation.y = rotY;
+    m.renderOrder = 2;
+    m.receiveShadow = false;
+    this.scene.add(m);
+    const d = { m, mat, t0: this.time, ...o };
+    this.decals.push(d);
+    return d;
+  }
+  /** 碎石：o.dir 主方向（可省略）、spread、speed、up、size、colors、life */
+  debris(pos, n, o = {}) {
+    const cols = (o.colors || ['#9c8a82', '#b9a79d', '#7d6a64', '#cdbab0']).map((c) => new THREE.Color(c));
+    for (let k = 0; k < n; k++) {
+      if (this.R.length >= this.rockMax) this.R.shift();
+      let d = new V3(rr(-1, 1), 0, rr(-1, 1)).normalize();
+      if (o.dir) d = o.dir.clone().setY(0).normalize().addScaledVector(d, o.spread ?? 0.6).normalize();
+      const sp = rr(...(o.speed || [2, 6]));
+      this.R.push({
+        p: pos.clone().add(new V3(rr(-1, 1), 0, rr(-1, 1)).multiplyScalar(o.r0 ?? 0.3)).setY(Math.max(0.05, pos.y)),
+        v: d.multiplyScalar(sp).setY(rr(...(o.up || [4, 9]))),
+        q: new THREE.Quaternion().setFromEuler(new THREE.Euler(rr(0, 6), rr(0, 6), rr(0, 6))),
+        ax: new V3(rr(-1, 1), rr(-1, 1), rr(-1, 1)).normalize(), w: rr(6, 16),
+        s: rr(...(o.size || [0.06, 0.2])),
+        sx: new V3(rr(0.7, 1.3), rr(0.5, 1), rr(0.7, 1.3)),
+        c: pick(cols), age: 0, life: o.life ?? rr(2.2, 3.4), bounce: 0,
+      });
+    }
+  }
+  /** 尘土团 */
+  puff(pos, { size = 1.6, life = 1.2, color = '#d9c8bf', vel = new V3(), opacity = 0.55 } = {}) {
+    const m = new THREE.SpriteMaterial({ map: this.dustTex, color: new THREE.Color(color), transparent: true, depthWrite: false, opacity });
+    const s = new THREE.Sprite(m);
+    s.position.copy(pos);
+    s.renderOrder = 3;
+    this.scene.add(s);
+    this.dust.push({ s, v: vel.clone(), age: 0, life, size, op: opacity, rot: rr(-1, 1) });
+    if (this.dust.length > 90) this.killDust(this.dust.shift());
+  }
+  killDust(d) {
+    this.scene.remove(d.s);
+    d.s.material.dispose();
+  }
+  update(dt) {
+    this.time += dt;
+    for (const d of this.decals) {
+      const t = this.time - d.t0;
+      d.mat.uniforms.uReveal.value = d.reveal > 0 ? clamp(t / d.reveal, 0, 1) : 1;
+      d.mat.uniforms.uHeat.value = d.heat * Math.exp(-Math.max(0, t - d.reveal) * (d.decay ?? 1.1));
+      d.mat.uniforms.uAlpha.value = 1 - smooth(d.life - 1.6, d.life, t);
+      if (t > d.life) {
+        this.scene.remove(d.m);
+        d.m.geometry.dispose();
+        d.mat.dispose();
+        d.done = true;
+      }
+    }
+    this.decals = this.decals.filter((d) => !d.done);
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new V3();
+    let n = 0;
+    for (const r of this.R) {
+      r.age += dt;
+      if (r.age > r.life) continue;
+      if (dt > 0) {
+        r.v.y -= 22 * dt;
+        r.p.addScaledVector(r.v, dt);
+        const floor = r.s * 0.45;
+        if (r.p.y < floor) {
+          r.p.y = floor;
+          if (r.v.y < -1.5 && r.bounce < 2) {
+            r.v.y *= -0.32;
+            r.bounce++;
+          } else r.v.y = 0;
+          r.v.x *= 0.55;
+          r.v.z *= 0.55;
+          r.w *= 0.5;
+        }
+        r.q.premultiply(q.setFromAxisAngle(r.ax, r.w * dt));
+      }
+      const k = 1 - smooth(r.life - 0.6, r.life, r.age);
+      m.compose(r.p, r.q, sc.copy(r.sx).multiplyScalar(r.s * k));
+      this.rocks.setMatrixAt(n, m);
+      this.rocks.setColorAt(n, r.c);
+      n++;
+    }
+    this.R = this.R.filter((r) => r.age <= r.life);
+    this.rocks.count = n;
+    this.rocks.instanceMatrix.needsUpdate = true;
+    if (this.rocks.instanceColor) this.rocks.instanceColor.needsUpdate = true;
+    for (const d of this.dust) {
+      d.age += dt;
+      const u = d.age / d.life;
+      d.s.position.addScaledVector(d.v, dt);
+      d.v.multiplyScalar(Math.exp(-dt * 2.5));
+      d.s.scale.setScalar(d.size * (0.45 + 1.1 * outCubic(u)));
+      d.s.material.opacity = d.op * (1 - u) * Math.min(1, d.age / 0.06);
+      d.s.material.rotation += d.rot * dt;
+      if (u >= 1) {
+        this.killDust(d);
+        d.done = true;
+      }
+    }
+    this.dust = this.dust.filter((d) => !d.done);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 玻璃碎片：画面碎裂时，镜头前飞散的反光碎片                               */
+/* ------------------------------------------------------------------ */
+export class Shards {
+  constructor(scene, max = 120) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute([0, 0.6, 0, -0.45, -0.4, 0.02, 0.5, -0.3, -0.02], 3));
+    g.setAttribute('bary', new THREE.Float32BufferAttribute([1, 0, 0, 0, 1, 0, 0, 0, 1], 3));
+    g.computeVertexNormals();
+    // 玻璃碎片：几乎透明的暗红玻璃，掠射角泛白，碎口边缘发出红白的光
+    const mat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      vertexShader: `attribute vec3 bary; varying vec3 vB; varying float vF;
+void main(){
+  vB = bary;
+  vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+  vec3 n = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
+  vF = abs(dot(n, normalize(cameraPosition - wp.xyz)));
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}`,
+      fragmentShader: `varying vec3 vB; varying float vF;
+void main(){
+  float m = min(vB.x, min(vB.y, vB.z));
+  float edge = 1.0 - smoothstep(0.0, 0.07, m);
+  float glint = pow(1.0 - vF, 4.0);
+  vec3 col = mix(vec3(0.16, 0.0, 0.03), vec3(1.0, 0.86, 0.9) * 1.6, glint) + vec3(2.2, 0.35, 0.5) * edge;
+  gl_FragColor = vec4(col, 0.28 + 0.5 * glint + 0.7 * edge);
+}`,
+    });
+    this.mesh = new THREE.InstancedMesh(g, mat, max);
+    this.mesh.frustumCulled = false;
+    this.mesh.count = 0;
+    this.mesh.renderOrder = 9;
+    scene.add(this.mesh);
+    this.max = max;
+    this.S = [];
+  }
+  /** 以镜头为基准，在画面前方铺满碎片；它们从斩线向两侧、朝镜头飞散 */
+  burst(camera, { n = 90, lineN = new THREE.Vector2(0, 1) } = {}) {
+    const fwd = camera.getWorldDirection(new V3()), right = new V3().crossVectors(fwd, camera.up).normalize(), up = new V3().crossVectors(right, fwd);
+    for (let k = 0; k < n; k++) {
+      if (this.S.length >= this.max) this.S.shift();
+      const d = rr(1.6, 3.2), hh = d * Math.tan((camera.fov * Math.PI) / 360), hw = hh * camera.aspect;
+      const sx = rr(-1.05, 1.05), sy = rr(-1.05, 1.05);
+      const side = sx * lineN.x + sy * lineN.y >= 0 ? 1 : -1;
+      const out = right.clone().multiplyScalar(lineN.x).addScaledVector(up, lineN.y).multiplyScalar(side * rr(1.5, 4.5));
+      this.S.push({
+        p: camera.position.clone().addScaledVector(fwd, d).addScaledVector(right, sx * hw).addScaledVector(up, sy * hh),
+        v: out.addScaledVector(right, sx * rr(1, 3)).addScaledVector(up, sy * rr(0.5, 2)).addScaledVector(fwd, rr(-2.5, 1.5)),
+        q: new THREE.Quaternion().setFromEuler(new THREE.Euler(rr(-0.4, 0.4), rr(-0.4, 0.4), rr(0, 6.28))).premultiply(camera.quaternion),
+        ax: new V3(rr(-1, 1), rr(-1, 1), rr(-1, 1)).normalize(), w: rr(3, 11), s: rr(0.08, 0.34) * (d / 2.4), age: 0, life: rr(0.9, 1.5),
+      });
+    }
+  }
+  update(dt) {
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new V3();
+    let n = 0;
+    for (const s of this.S) {
+      s.age += dt;
+      if (s.age > s.life) continue;
+      s.v.y -= 6 * dt;
+      s.p.addScaledVector(s.v, dt);
+      s.q.premultiply(q.setFromAxisAngle(s.ax, s.w * dt));
+      m.compose(s.p, s.q, sc.setScalar(s.s * (1 - smooth(s.life * 0.6, s.life, s.age))));
+      this.mesh.setMatrixAt(n++, m);
+    }
+    this.S = this.S.filter((s) => s.age <= s.life);
+    this.mesh.count = n;
+    this.mesh.instanceMatrix.needsUpdate = true;
+  }
+}
