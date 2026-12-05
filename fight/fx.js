@@ -538,13 +538,11 @@ export class RoseFX {
   cage(target, bushes, o = {}) {
     const now = this.time;
     const C = target.center.clone().add(target.offset || new V3()).setY(0);
-    const R = target.radius + 0.8, H = target.height + 1.1;
+    // 球形穹顶：每根藤从脚下中心出发，沿半圆绕过侧面到正上方
+    const R = Math.max((target.radius + 0.8) * 1.42, target.height * 0.63), H = 2 * R;
     const n = o.n ?? 8, PHI = Math.PI * 0.9, NS = 70;
     const toCam = (o.camPos || new V3(0, 3, 12)).clone().sub(C).normalize();
-    const shape = (u) => {
-      const k = smooth(0.7, 1, u);
-      return { r: R * (1 - 0.9 * Math.sin((k * Math.PI) / 2)), y: H * (u < 0.7 ? (u / 0.7) * 0.8 : 0.8 + 0.2 * Math.sin(((u - 0.7) / 0.3) * Math.PI * 0.5)) };
-    };
+    const shape = (u) => ({ r: R * Math.sin(Math.PI * u), y: R * (1 - Math.cos(Math.PI * u)) });
     const helix = (a0, dir) => {
       const pts = [];
       for (let k = 0; k <= NS; k++) {
@@ -558,18 +556,18 @@ export class RoseFX {
       const a = (i / n) * Math.PI * 2, b = a + Math.PI / n;
       for (const [arr, a0, dir] of [[cw, a, 1], [ccw, b, -1]]) {
         const v = new Vine(this.scene, helix(a0, dir), { r0: 0.075, r1: 0.05 });
-        v.start = now + i * 0.03;
-        v.dur = 0.75;
+        v.start = now + i * 0.049 + (dir < 0 ? 0.14 : 0);
+        v.dur = 1.14;
         v.a0 = a0;
         arr.push(v);
         vines.push(v);
       }
     }
-    // 底座一圈
+    // 赤道一圈
     const ring = [];
     for (let k = 0; k <= 64; k++) {
       const th = (k / 64) * Math.PI * 2;
-      ring.push(new V3(C.x + Math.cos(th) * R, 0.12, C.z + Math.sin(th) * R));
+      ring.push(new V3(C.x + Math.cos(th) * R, R + 0.05, C.z + Math.sin(th) * R));
     }
     const base = new Vine(this.scene, ring, { r0: 0.09, r1: 0.09 });
     base.start = now;
@@ -587,7 +585,7 @@ export class RoseFX {
           if (!a) continue;
           const b = bushes && bushes.length ? pick(bushes) : null;
           const from = b ? new V3(b.x, b.h + 0.3, b.z) : a.pos.clone().add(new V3(rr(-8, 8), 6, rr(-8, 8)));
-          a.fly = { from, mid: from.clone().lerp(a.pos, 0.5).add(new V3(0, rr(3, 6), 0)), t0: now + rr(0.05, 0.35), dur: rr(0.55, 0.8) };
+          a.fly = { from, mid: from.clone().lerp(a.pos, 0.5).add(new V3(0, rr(3, 6), 0)), t0: now + 0.12 + u * 0.75, dur: rr(0.55, 0.74) };
           a.born = a.fly.t0 + a.fly.dur;
           nodes.push({ p: a.pos.clone(), u, th: Math.atan2(a.pos.z - C.z, a.pos.x - C.x) });
         }
@@ -909,7 +907,9 @@ export class SlashFX {
     this.arcs = [];
     this.flashes = [];
     this.rings = [];
+    this.cuts = [];
     this.time = 0;
+    this.cutGeo = new THREE.PlaneGeometry(1, 1).translate(0.5, 0, 0);
     const c = document.createElement('canvas');
     c.width = c.height = 128;
     const g = c.getContext('2d');
@@ -976,6 +976,39 @@ export class SlashFX {
     this.scene.add(s);
     this.flashes.push({ s, t0: this.time, life, size });
   }
+  /** 刀刃切进身体的一瞬：一道极细、极亮的切痕沿刃口方向射过命中点 */
+  cut(pos, dir, camPos, { len = 2.6, width = 0.16, color = '#ff2d5f', life = 0.2, k = 1 } = {}) {
+    const X = dir.clone().normalize();
+    if (X.lengthSq() < 1e-6) return;
+    const Z = camPos.clone().sub(pos);
+    Z.addScaledVector(X, -Z.dot(X)).normalize();
+    const Y = new V3().crossVectors(Z, X);
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { uT: { value: 0 }, uCol: { value: new THREE.Color(color).multiplyScalar(2.2 * k) } },
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: `uniform float uT; uniform vec3 uCol; varying vec2 vUv;
+void main(){
+  float y = abs(vUv.y - 0.5) * 2.0;
+  float head = smoothstep(0.0, 0.3, uT) * 1.15, tail = smoothstep(0.25, 1.0, uT);
+  float a = step(vUv.x, head) * step(tail, vUv.x) * smoothstep(0.0, 0.12, vUv.x) * smoothstep(1.0, 0.86, vUv.x);
+  float core = exp(-y * 9.0), glow = exp(-y * 2.6);
+  gl_FragColor = vec4(vec3(1.0, 0.95, 0.97) * core * 3.0 + uCol * glow, a * (core + glow * 0.6));
+}`,
+      transparent: true,
+      depthWrite: false,
+      depthTest: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const mesh = new THREE.Mesh(this.cutGeo, mat);
+    mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(X, Y, Z));
+    mesh.position.copy(pos).addScaledVector(X, -len * 0.5);
+    mesh.scale.set(len, width, 1);
+    mesh.renderOrder = 12;
+    this.scene.add(mesh);
+    // 命中那一刻切痕已经完整出现（顿帧时也看得见），之后再收掉
+    this.cuts.push({ mesh, t0: this.time - life * 0.3, life, width });
+    mat.uniforms.uT.value = 0.3;
+  }
   ring(pos, radius = 4, color = '#ff6f94', life = 0.45) {
     const g = new THREE.RingGeometry(0.85, 1, 64);
     g.rotateX(-Math.PI / 2);
@@ -1028,6 +1061,83 @@ export class SlashFX {
       }
     }
     this.rings = this.rings.filter((r) => !r.done);
+    for (const c of this.cuts) {
+      const t = (now - c.t0) / c.life;
+      c.mesh.material.uniforms.uT.value = clamp(t, 0, 1);
+      c.mesh.scale.y = c.width * (1 - 0.6 * clamp(t, 0, 1));
+      if (t >= 1) {
+        this.scene.remove(c.mesh);
+        c.mesh.material.dispose();
+        c.done = true;
+      }
+    }
+    this.cuts = this.cuts.filter((c) => !c.done);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 果冻飞溅：命中时从糰子身上溅出的果冻滴，落地变成一摊再慢慢缩掉            */
+/* ------------------------------------------------------------------ */
+const JELLY_COLS = ['#ff3f74', '#ff6f96', '#e8285e', '#ff8fb0', '#ffd2df', '#ff4f80'].map((c) => new THREE.Color(c));
+export class Jelly {
+  constructor(scene, max = 420) {
+    const geo = new THREE.IcosahedronGeometry(1, 1);
+    const mat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.14, clearcoat: 1, clearcoatRoughness: 0.1, emissive: new THREE.Color('#ff2d63'), emissiveIntensity: 0.28 });
+    this.mesh = new THREE.InstancedMesh(geo, mat, max);
+    this.mesh.frustumCulled = false;
+    this.mesh.count = 0;
+    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    for (let i = 0; i < max; i++) this.mesh.setColorAt(i, JELLY_COLS[0]);
+    scene.add(this.mesh);
+    this.max = max;
+    this.D = [];
+  }
+  /** p 命中点，dir 飞溅方向（打击方向），k 力度 */
+  splash(p, dir, k = 1, o = {}) {
+    const n = Math.round((o.n ?? 10 + 14 * k) * (o.scale ?? 1));
+    const d0 = dir.clone().setY(0);
+    if (d0.lengthSq() < 1e-6) d0.set(rr(-1, 1), 0, rr(-1, 1));
+    d0.normalize();
+    for (let j = 0; j < n; j++) {
+      if (this.D.length >= this.max) this.D.shift();
+      const side = new V3(-d0.z, 0, d0.x).multiplyScalar(rr(-1, 1) * (o.spread ?? 0.9));
+      const v = d0.clone().add(side).normalize().multiplyScalar(rr(2.5, 7.5) * (0.6 + 0.45 * k)).add(new V3(0, rr(1.2, 5.5) * (o.up ?? 1), 0));
+      this.D.push({ p: p.clone().add(new V3(rr(-0.15, 0.15), rr(-0.15, 0.15), rr(-0.15, 0.15))), v, s: rr(0.035, 0.1) * (0.75 + 0.35 * k) * (o.size ?? 1), age: 0, land: -1, col: pick(JELLY_COLS) });
+    }
+  }
+  update(dt) {
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new V3(), up = new V3(0, 1, 0), vn = new V3();
+    let n = 0;
+    for (const d of this.D) {
+      d.age += dt;
+      if (d.land < 0) {
+        d.v.y -= 16 * dt;
+        d.v.multiplyScalar(Math.max(0, 1 - 0.7 * dt));
+        d.p.addScaledVector(d.v, dt);
+        if (d.p.y <= 0.02) {
+          d.p.y = 0.015;
+          d.land = d.age;
+        }
+        const sp = d.v.length();
+        q.setFromUnitVectors(up, vn.copy(d.v).divideScalar(sp || 1));
+        sc.set(d.s, d.s * (1 + Math.min(2.2, sp * 0.12)), d.s);
+      } else {
+        // 落地：先溅开成扁扁的一摊，再慢慢缩小
+        const t = d.age - d.land, open = 1 - Math.exp(-t * 26), fade = 1 - smooth(0.7, 1.6, t);
+        q.identity();
+        sc.set(d.s * (1 + 1.6 * open) * fade, d.s * 0.22 * fade, d.s * (1 + 1.6 * open) * fade);
+        if (t > 1.6) d.dead = true;
+      }
+      if (d.dead || sc.x < 1e-4) continue;
+      m.compose(d.p, q, sc);
+      this.mesh.setMatrixAt(n, m);
+      this.mesh.setColorAt(n, d.col);
+      n++;
+    }
+    this.D = this.D.filter((d) => !d.dead);
+    this.mesh.count = n;
+    this.mesh.instanceMatrix.needsUpdate = true;
+    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
   }
 }
 

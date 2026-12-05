@@ -17,7 +17,14 @@ export class Slime {
     this.minion = false;
     this.group = new THREE.Group(); // 位置 / 击退
     this.body = new THREE.Group(); // 果冻形变
-    this.group.add(this.body);
+    // 受击凹陷：dentA 转到打击方向、沿它压扁，dentB 再转回来，所以只沿打击方向形变
+    this.dentA = new THREE.Group();
+    this.dentB = new THREE.Group();
+    this.group.add(this.dentA);
+    this.dentA.add(this.dentB);
+    this.dentB.add(this.body);
+    this.dent = { x: 0, v: 0, a: 0 };
+    this.vib = { amp: 0, dir: new THREE.Vector3(1, 0, 0), t: 0 };
     this.maxHp = 600000;
     this.hp = this.maxHp;
     this.flash = 0;
@@ -159,6 +166,36 @@ export class Slime {
       reset = true;
     }
     return reset;
+  }
+
+  /** 打击的实感：沿打击方向凹进去再弹回（果冻），同时高频抖动——顿帧期间也在动 */
+  punch(dir, k = 1) {
+    const d = dir.clone().setY(0);
+    if (d.lengthSq() > 1e-6) {
+      d.normalize();
+      this.dent.a = Math.atan2(-d.z, d.x);
+      this.vib.dir.copy(d);
+    }
+    this.dent.v -= (2.6 + 2.4 * k) * (this.minion ? 1.25 : 1);
+    this.vib.amp = Math.min(0.16, this.vib.amp + 0.035 + 0.04 * k) * (this.minion ? 1 : 0.8);
+  }
+  /** 用真实时间推进（顿帧时 dt = 0，但凹陷和抖动要继续） */
+  react(rdt) {
+    const D = this.dent, kk = 420, c = 11;
+    D.v += (-kk * D.x - c * D.v) * rdt;
+    D.x = clamp(D.x + D.v * rdt, -0.32, 0.25);
+    this.dentA.rotation.y = D.a;
+    this.dentB.rotation.y = -D.a;
+    this.dentA.scale.set(1 + D.x, 1 - D.x * 0.28, 1 - D.x * 0.55);
+    const V = this.vib;
+    V.t += rdt;
+    V.amp = Math.max(0, V.amp - rdt * 0.55);
+    V.amp *= Math.exp(-rdt * 9);
+    if (V.amp > 1e-4) {
+      const w = Math.sin(V.t * 92) * V.amp;
+      this.group.position.addScaledVector(V.dir, w);
+      this.group.position.y += Math.abs(Math.sin(V.t * 71)) * V.amp * 0.25;
+    }
   }
 
   setBound(b) {

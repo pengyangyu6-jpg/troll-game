@@ -118,6 +118,8 @@ class Clip {
     const p0 = K[Math.max(0, i - 1)], p3 = K[Math.min(n - 1, i + 2)];
     for (const f of NUM) out[f] = cr(p0[f], a[f], b[f], p3[f], e);
     for (const f of VEC) out[f].set(cr(p0[f].x, a[f].x, b[f].x, p3[f].x, e), cr(p0[f].y, a[f].y, b[f].y, p3[f].y, e), cr(p0[f].z, a[f].z, b[f].z, p3[f].z, e));
+    // floor：落地 / 下蹲时样条曲线会往地下冲一点，钳在地面上（落地的那一下也因此是硬停）
+    if (this.spec.floor && out.root.y < 0) out.root.y = 0;
     out.blade.normalize();
     out.sDir.normalize();
     return out;
@@ -465,6 +467,11 @@ export class Stickman {
     return !!this.clip && this.t < this.clip.dur;
   }
   idlePose(out, clock) {
+    // 镰刀前三段之间悬停在半空：保持上一段结束时的姿势
+    if (['s1', 's2', 's3'].includes(this.current) && this.stance === 'scythe') {
+      Object.assign(out, clonePose(this.pose));
+      return out;
+    }
     Object.assign(out, template(this.stance));
     out.root.copy(this.pose.root);
     out.yaw = this.pose.yaw;
@@ -532,6 +539,13 @@ export class Stickman {
 
     // 左手：自由 / 双手握柄 / 握住鞘口
     const lT = toW(p.lHand, new V3());
+    // 牢笼：左手两指先点在太阳穴，再沿额角拂过
+    if (this.current === 'cageCmd' && this.clip) {
+      const time = this.t, contact = smoothF(0.37, 0.76, time) * (1 - smoothF(1.22, 1.65, time));
+      const sweep = smoothF(0.8, 1.22, time);
+      const temple = new V3(-0.18 - 0.095 * sweep, 0.08 + 0.045 * Math.sin(Math.PI * sweep), -0.22 + 0.32 * sweep).applyQuaternion(qP).add(J.head);
+      lT.lerp(temple, contact);
+    }
     if (p.lGrip > 0.001) lT.lerp(J.hR.clone().addScaledVector(J.blade, p.lOff), clamp(p.lGrip, 0, 1));
     if (p.lMouth > 0.001) lT.lerp(J.mouth.clone().addScaledVector(J.sDir, 0.05), clamp(p.lMouth, 0, 1));
     if (ov && ov.live) {
@@ -733,6 +747,14 @@ export class Stickman {
     }
     this.headM.position.copy(J.head);
     this.headM.scale.setScalar(DIM.head);
+    if (this.fringe) {
+      // 头发随身体转向；牢笼时左手拂过，额前一缕被拨起
+      this.headM.rotation.y = this.pose.yaw + this.pose.twist * 0.45;
+      const time = this.current === 'cageCmd' && this.clip ? this.t : 0;
+      const brush = smoothF(0.77, 1.22, time) * (1 - smoothF(1.24, 1.81, time));
+      this.fringe.rotation.x = -0.58 * brush;
+      this.fringe.rotation.z = -0.29 - 0.34 * brush;
+    }
 
     // 刃口方向：挥动时跟随速度（刃口在前），静止时用关键帧给定的方向
     // 镰刀用镰头的速度（刃尖本身随刃口方向摆动，会自激）
@@ -745,6 +767,7 @@ export class Stickman {
       w = clamp(auto.length() / (this.mode === 'scythe' ? 9 : 7) - 0.15, 0, 1) * (1 - clamp(J.insW, 0, 1));
       auto.normalize();
     }
+    if (dt > 0) this.swing = w; // 挥动速度（0–1），用来触发风声
     this.prevVp = (this.prevVp || new V3()).copy(vp);
     this.prevTip = (this.prevTip || new V3()).copy(J.tip);
     const want = J.insW > 0.5 ? J.sUp.clone() : J.edge.clone();
@@ -1047,66 +1070,62 @@ export const ACTIONS = {
       { t: 0.95, idle: 'guard' },
     ],
   },
-  // 第一段：环形斩击 —— 踏进、拧腰蓄力，镰刀贴着腰绕身一整圈
+  // 镰刀四段的节奏都是：下蹲 / 收势蓄力 → 一瞬间甩出（镰刀伸长砸到地上）→ 顺势带过 → 收回
+  // 第一段：十字 · 起翎 —— 下蹲蹬地跃上半空，举镰拧腰，0.62 秒镰尖砸地、横着犁过糰子
   s1: {
-    dur: 1.02, trail: [[0.2, 0.58]], cancel: 0.64, keepOut: 3.6, ghost: [[0.18, 0.56]], stage: '环形斩击',
-    events: [{ t: 0.2, type: 'sweep', spin: 0.33, dmg: 4280 }, { t: 0.55, type: 'stage' }],
+    dur: 1.3, stage: '十字 · 起翎', trail: [], keepOut: 0, cancel: 1.0, ghost: [[0.17, 0.42]], floor: true,
+    events: [{ t: 0, type: 'aerialFrame', stage: 1 }, { t: 0.2, type: 'kickoff' }, { t: 1.0, type: 'stage' }],
     keys: [
-      { t: 0.16, near: 4.3, yawF: 0, pelvisH: 1.12, lean: 0.3, twist: -1.05, side: 0, rHand: [0.55, 1.25, -0.25], blade: [0.75, -0.1, -0.65], edge: [0.6, 0, 0.75], lGrip: 1, lOff: -0.75, wScale: 1, rFoot: [0.42, 0, 0.55], lFoot: [-0.44, 0, -0.46], ease: 'out' },
-      { t: 0.24, yawF: 55, twist: -0.4, rHand: [0.62, 1.22, 0.18], blade: [1, -0.06, 0.12], edge: [0, 0, 1], ease: 'in2' },
-      { t: 0.34, yawF: 165, twist: -0.1, ease: 'lin' },
-      { t: 0.44, yawF: 275, ease: 'lin' },
-      { t: 0.54, yawF: 380, twist: 0.3, rHand: [0.45, 1.28, 0.38], blade: [0.8, 0.02, 0.6], ease: 'lin' },
-      { t: 0.68, yawF: 400, twist: 0.6, lean: 0.22, pelvisH: 1.2, rHand: [0.05, 1.45, 0.55], blade: [-0.55, 0.4, 0.7], edge: [-0.5, 0, 0.8], ease: 'out' },
-      { t: 1.02, yawF: 360, idle: 'scythe' },
+      { t: 0.12, pos: [-1.3, 0, 5.3], yaw: 'face', rHand: [0.45, 1.0, -0.15], blade: [0.3, -0.45, -0.84], lHand: [-0.3, 1.0, 0.38], lGrip: 0, lMouth: 0, ins: 0, insW: 0, sHold: 0, edge: [0, -1, 0.15], wScale: 1, pelvisH: 0.9, lean: 0.34, twist: -0.25, side: 0, rFoot: [0.36, 0, 0.42], lFoot: [-0.36, 0, -0.36], ease: 'out' },
+      { t: 0.22, pos: [-2.9, 1.9, 4.0], yaw: 'face', rHand: [0.4, 2.2, -0.3], blade: [0.2, 0.9, -0.4], lHand: [-0.7, 1.9, -0.2], pelvisH: 1.45, lean: -0.08, twist: -0.35, side: 0.05, rFoot: [0.16, -0.05, -0.2], lFoot: [-0.2, -0.08, -0.3], ease: 'out' },
+      { t: 0.42, pos: [-4.85, 3.3, 2.2], yaw: 'face', rHand: [0.4, 2.66, -0.13], blade: [0.22, 0.89, -0.4], lHand: [-0.92, 2.2, -0.26], twist: -0.5, lean: -0.06, side: 0.07, pelvisH: 1.4, lFoot: [-0.36, 0.37, -0.45], rFoot: [0.19, 0.02, 0.31], ease: 'out' },
+      { t: 0.56, pos: [-5.1, 3.5, 2.0], yaw: 'face', rHand: [0.2, 2.75, -0.45], blade: [-0.1, 0.75, -0.66], lHand: [-0.95, 2.1, -0.1], twist: -0.88, lean: -0.16, lFoot: [-0.4, 0.5, -0.3], rFoot: [0.25, 0.25, 0.4], ease: 'soft' },
+      { t: 0.66, pos: [-5.3, 3.4, 1.85], yaw: 'face', rHand: [0.66, 1.28, 0.48], blade: [0.94, -0.28, 0.25], lHand: [-0.75, 1.7, -0.4], twist: 0.62, lean: 0.22, lFoot: [-0.3, 0.2, -0.5], rFoot: [0.25, 0.45, 0.35], ease: 'in' },
+      { t: 0.8, pos: [-5.2, 3.38, 1.9], yaw: 'face', rHand: [0.45, 1.35, 0.7], blade: [-0.2, -0.6, 0.78], lHand: [-0.8, 1.8, -0.35], twist: 0.8, lean: 0.28, ease: 'out' },
+      { t: 1.05, pos: [-5.05, 3.42, 1.95], yaw: 'face', rHand: [0.25, 1.7, 0.74], blade: [-0.34, -0.48, 0.8], lHand: [-0.71, 1.82, -0.21], twist: -0.1, lean: 0.02, lFoot: [-0.36, 0.37, -0.45], rFoot: [0.19, 0.02, 0.31], ease: 'soft' },
+      { t: 1.3, pos: [-5.05, 3.36, 1.95], yaw: 'face', rHand: [0.53, 1.64, 0.45], blade: [0.57, 0.06, 0.82], lHand: [-0.92, 2.2, -0.26], twist: 0.1, lean: -0.06, ease: 'soft' },
     ],
   },
-  // 第二段：三重旋舞 —— 连转三圈，一圈比一圈快；第二圈腾空，第三圈压低贴地横扫
+  // 第二段：十字 · 交映 —— 再拧一次腰，0.40 秒镰尖从远处砸下、朝镜头这边犁回来
   s2: {
-    dur: 1.48, trail: [[0.1, 0.98]], cancel: 1.02, keepOut: 3.6, ghost: [[0.1, 0.97]], stage: '三重旋舞',
-    events: [{ t: 0.1, type: 'spin', i: 0, dur: 0.36, dmg: 2350 }, { t: 0.46, type: 'spin', i: 1, dur: 0.28, dmg: 2880 }, { t: 0.74, type: 'spin', i: 2, dur: 0.21, dmg: 3640 }, { t: 0.96, type: 'stage' }],
+    dur: 1.15, stage: '十字 · 交映', trail: [], keepOut: 0, cancel: 0.9, ghost: [[0.3, 0.5]],
+    events: [{ t: 0, type: 'aerialFrame', stage: 2 }, { t: 0.85, type: 'stage' }],
     keys: [
-      { t: 0.1, near: 4.15, yawF: 0, pelvisH: 1.15, lean: 0.25, twist: -0.6, side: 0, rHand: [0.6, 1.2, 0.12], blade: [1, -0.08, 0.05], edge: [0, 0, 1], lGrip: 1, lOff: -0.75, wScale: 1, rFoot: [0.4, 0, 0.5], lFoot: [-0.42, 0, -0.45], ease: 'out' },
-      { t: 0.19, yawF: 90, twist: -0.25, ease: 'in2' },
-      { t: 0.28, yawF: 180, ease: 'lin' },
-      { t: 0.37, yawF: 270, ease: 'lin' },
-      { t: 0.46, yawF: 360, rHand: [0.62, 1.45, 0.15], blade: [1, 0.12, 0.05], pelvisH: 1.25, ease: 'lin' },
-      { t: 0.53, yawF: 450, y: 0.45, rFoot: [0.3, 0.25, 0.3], lFoot: [-0.3, 0.35, -0.2], lean: 0.1, ease: 'lin' },
-      { t: 0.6, yawF: 540, y: 0.6, ease: 'lin' },
-      { t: 0.67, yawF: 630, y: 0.4, ease: 'lin' },
-      { t: 0.74, yawF: 720, y: 0, rHand: [0.66, 0.95, 0.2], blade: [1, -0.16, 0.1], pelvisH: 0.95, lean: 0.42, rFoot: [0.48, 0, 0.6], lFoot: [-0.5, 0, -0.55], ease: 'lin' },
-      { t: 0.79, yawF: 810, ease: 'lin' },
-      { t: 0.85, yawF: 900, ease: 'lin' },
-      { t: 0.9, yawF: 990, ease: 'lin' },
-      { t: 0.96, yawF: 1080, rHand: [0.55, 1.0, 0.32], blade: [0.85, -0.1, 0.5], ease: 'lin' },
-      { t: 1.12, yawF: 1100, rHand: [0.15, 2.0, 0.2], blade: [-0.2, 0.9, -0.4], edge: [0, 0.3, 1], pelvisH: 1.25, lean: 0.1, twist: 0.4, ease: 'out' },
-      { t: 1.48, yawF: 1080, idle: 'scythe' },
+      { t: 0.2, pos: [-5.23, 3.6, 0.9], yaw: 'face', rHand: [0.4, 2.66, -0.13], blade: [0.1, 0.88, -0.47], lHand: [-0.92, 2.2, -0.26], lGrip: 0, lMouth: 0, ins: 0, insW: 0, sHold: 0, edge: [0, -1, 0.15], wScale: 1, twist: -0.54, lean: -0.06, side: 0.07, pelvisH: 1.4, lFoot: [-0.36, 0.37, -0.45], rFoot: [0.19, 0.02, 0.31], ease: 'out' },
+      { t: 0.34, pos: [-5.35, 3.85, 0.6], yaw: 'face', rHand: [0.25, 2.8, -0.4], blade: [-0.15, 0.72, -0.68], lHand: [-0.95, 2.1, -0.1], twist: -0.92, lean: -0.16, lFoot: [-0.4, 0.5, -0.3], rFoot: [0.25, 0.25, 0.4], ease: 'soft' },
+      { t: 0.44, pos: [-5.6, 4.0, 0.1], yaw: 'face', rHand: [0.66, 1.28, 0.48], blade: [0.94, -0.3, 0.15], lHand: [-0.75, 1.7, -0.4], twist: 0.66, lean: 0.24, lFoot: [-0.3, 0.2, -0.5], rFoot: [0.25, 0.45, 0.35], ease: 'in' },
+      { t: 0.6, pos: [-5.5, 4.0, -0.3], yaw: 'face', rHand: [0.3, 1.4, 0.75], blade: [-0.35, -0.6, 0.7], lHand: [-0.8, 1.8, -0.35], twist: 0.82, lean: 0.3, ease: 'out' },
+      { t: 0.85, pos: [-5.45, 4.02, -0.5], yaw: 'face', rHand: [0.2, 1.57, 0.81], blade: [-0.5, -0.5, 0.72], lHand: [-0.92, 2.2, -0.26], twist: -0.2, lean: 0.02, lFoot: [-0.36, 0.37, -0.45], rFoot: [0.19, 0.02, 0.31], ease: 'soft' },
+      { t: 1.15, pos: [-5.38, 4.03, -0.48], yaw: 'face', rHand: [0.56, 1.85, 0.27], blade: [0.83, 0.2, 0.5], twist: 0.08, lean: -0.06, ease: 'soft' },
     ],
   },
-  // 第三段：巨镰蓄势 —— 后跃拉开距离，双手把镰刀举过头顶，镰刀在能量里膨胀到两倍多
+  // 第三段：高空 · 玫瑰刻印 —— 升得更高，镰尖绕着糰子刻五瓣花：五拍，每一拍戳进花瓣的凹口
   s3: {
-    dur: 1.62, cancel: 1.26, keepOut: 3.6, stage: '巨镰蓄势', ghost: [[0.04, 0.24]],
-    events: [{ t: 0.04, type: 'hopBack' }, { t: 0.27, type: 'land2' }, { t: 0.3, type: 'chargeS' }, { t: 1.2, type: 'chargeFull' }],
+    dur: 1.8, stage: '高空 · 玫瑰刻印', trail: [], keepOut: 0, cancel: 1.62,
+    events: [{ t: 0, type: 'aerialFrame', stage: 3 }, { t: 1.55, type: 'stage' }],
     keys: [
-      { t: 0.13, near: 5.9, y: 0.7, yawF: 0, pelvisH: 1.25, lean: -0.12, twist: 0.1, side: 0, rHand: [0.35, 1.95, 0.25], blade: [0.2, 0.95, -0.15], edge: [0, 0, 1], lGrip: 1, lOff: -0.75, wScale: 1, rFoot: [0.3, 0.32, 0.35], lFoot: [-0.3, 0.22, -0.3], ease: 'out' },
-      { t: 0.27, near: 7.05, y: 0, pelvisH: 0.98, lean: 0.25, rFoot: [0.5, 0, 0.5], lFoot: [-0.52, 0, -0.56], ease: 'in2' },
-      { t: 0.56, pelvisH: 1.1, lean: -0.14, twist: 0.05, rHand: [0.25, 2.55, -0.1], blade: [0.08, 0.6, -0.8], edge: [0, 1, 0.35], wScale: 1.3, ease: 'io' },
-      { t: 1.2, wScale: 2.1, pelvisH: 1.02, lean: -0.22, rHand: [0.25, 2.62, -0.18], ease: 'soft' },
-      { t: 1.62, wScale: 2.1, rHand: [0.25, 2.64, -0.2], pelvisH: 1.0, lean: -0.24 },
+      { t: 0.3, pos: [-5.15, 5.7, -0.38], yaw: 'face', rHand: [0.4, 2.66, -0.13], blade: [0.28, 0.88, -0.36], lHand: [-0.92, 2.2, -0.26], lGrip: 0, lMouth: 0, ins: 0, insW: 0, sHold: 0, edge: [0, -1, 0.15], wScale: 1, twist: -0.51, lean: -0.06, side: 0.07, pelvisH: 1.4, lFoot: [-0.36, 0.37, -0.45], rFoot: [0.19, 0.02, 0.31], ease: 'out' },
+      { t: 0.46, pos: [-5.1, 6.0, -0.5], yaw: 'face', rHand: [0.25, 2.8, -0.4], blade: [-0.1, 0.75, -0.66], lHand: [-0.95, 2.1, -0.1], twist: -0.88, lean: -0.16, ease: 'soft' },
+      { t: 0.7, pos: [-5.1, 6.05, -0.55], yaw: 'face', rHand: [0.66, 1.6, 0.5], blade: [0.9, -0.35, 0.3], lHand: [-0.8, 1.9, -0.35], twist: 0.52, lean: 0.2, ease: 'snap' },
+      { t: 0.9, pos: [-5.18, 6.14, -0.5], yaw: 'face', rHand: [0.15, 1.65, 0.75], blade: [-0.55, -0.55, 0.6], lHand: [-0.7, 2.3, -0.2], twist: -0.38, lean: 0.12, ease: 'snap' },
+      { t: 1.1, pos: [-5.12, 6.05, -0.5], yaw: 'face', rHand: [0.66, 1.6, 0.5], blade: [0.9, -0.35, 0.3], lHand: [-0.8, 1.9, -0.35], twist: 0.55, lean: 0.2, ease: 'snap' },
+      { t: 1.3, pos: [-5.2, 6.14, -0.45], yaw: 'face', rHand: [0.15, 1.65, 0.75], blade: [-0.55, -0.55, 0.6], lHand: [-0.7, 2.3, -0.2], twist: -0.4, lean: 0.12, ease: 'snap' },
+      { t: 1.5, pos: [-5.25, 6.0, -0.4], yaw: 'face', rHand: [0.6, 1.4, 0.62], blade: [0.7, -0.6, 0.4], lHand: [-0.85, 1.8, -0.4], twist: 0.7, lean: 0.3, ease: 'snap' },
+      { t: 1.8, pos: [-5.4, 5.88, -0.15], yaw: 'face', rHand: [0.54, 1.87, 0.42], blade: [0.65, -0.42, 0.63], lHand: [-0.92, 2.2, -0.26], twist: 0.07, lean: -0.06, ease: 'soft' },
     ],
   },
-  // 第四段：蔷薇裂地斩 —— 小跳，巨镰越过头顶猛劈，镰尖扎进地面；停一拍后拔出，镰刀缩回原样
+  // 第四段：收镰 · 千瓣初绽 —— 镰刀收起，俯冲单膝落地、手掌拍地；地上的花被震开，0.3 秒后引爆
   s4: {
-    dur: 1.78, trail: [[0.11, 0.27]], keepOut: 3.6, ghost: [[0.1, 0.26]], stage: '蔷薇裂地斩',
-    events: [{ t: 0.08, type: 'slamGo' }, { t: 0.255, type: 'slam', dmg: 18880 }, { t: 0.98, type: 'pullOut' }, { t: 1.3, type: 'stage' }],
+    dur: 1.75, stage: '收镰 · 千瓣初绽', trail: [], keepOut: 0, floor: true,
+    events: [{ t: 0, type: 'aerialFrame', stage: 4 }, { t: 0.62, type: 'roseSlam' }, { t: 0.95, type: 'stage' }],
     keys: [
-      { t: 0.1, near: 7.0, y: 0.45, yawF: 0, pelvisH: 1.15, lean: -0.25, rHand: [0.25, 2.7, -0.3], blade: [0.08, 0.5, -0.86], edge: [0, 1, 0.2], lGrip: 1, lOff: -0.75, wScale: 2.1, rFoot: [0.3, 0.25, 0.4], lFoot: [-0.3, 0.15, -0.3], ease: 'out' },
-      { t: 0.18, y: 0.5, rHand: [0.2, 2.55, 0.3], blade: [0.05, 1, 0.08], edge: [0, 0.1, 1], lean: 0.1, ease: 'in2' },
-      { t: 0.255, near: 6.9, y: 0, pelvisH: 0.86, lean: 0.55, rHand: [0.1, 1.05, 0.8], blade: [0.05, 0.607, 0.794], edge: [0, -0.8, 0.6], rFoot: [0.46, 0, 0.62], lFoot: [-0.48, 0, -0.6], ease: 'in' },
-      { t: 0.9, pelvisH: 0.88, rHand: [0.1, 1.08, 0.78] },
-      { t: 1.06, pelvisH: 1.12, lean: 0.25, rHand: [0.3, 1.55, 0.5], blade: [0.2, 0.9, 0.3], edge: [-0.5, 0, 0.8], wScale: 1.45, ease: 'io' },
-      { t: 1.32, wScale: 1, rHand: [0.32, 1.72, 0.35], blade: [0.3, 0.75, 0.55], edge: [-0.9, 0, 0.5], ease: 'out' },
-      { t: 1.78, idle: 'scythe' },
+      { t: 0.14, pos: [-5.35, 6.1, -0.05], yaw: 'face', rHand: [0.67, 1.87, -0.14], blade: [0.91, 0.2, -0.34], lHand: [-0.28, 1.37, 0.29], lGrip: 0, lMouth: 0, ins: 0, insW: 0, sHold: 0, edge: [0, -1, 0.15], twist: -0.26, lean: -0.06, side: 0.07, wScale: 0.5, pelvisH: 1.32, lFoot: [-0.3, 0.55, -0.2], rFoot: [0.25, 0.5, 0.25], ease: 'out' },
+      { t: 0.3, pos: [-5.25, 6.2, 0.1], yaw: 'face', rHand: [-0.2, 1.45, 0.3], blade: [0.9, 0.06, -0.43], lHand: [-0.35, 1.4, 0.3], twist: -0.45, lean: 0.2, wScale: 0.015, pelvisH: 1.2, lFoot: [-0.3, 0.7, -0.1], rFoot: [0.25, 0.65, 0.3], ease: 'soft' },
+      { t: 0.62, pos: [-4.7, 0, 1.6], yaw: 'face', rHand: [0.55, 1.0, 0.35], blade: [0.7, 0.06, 0.72], lHand: [-0.32, 0.08, 0.78], twist: 0.15, lean: 0.55, side: 0, wScale: 0.015, pelvisH: 0.7, rFoot: [0.42, 0, 0.55], lFoot: [-0.3, 0, -0.62], ease: 'in' },
+      { t: 0.74, pos: [-4.7, 0, 1.6], yaw: 'face', lHand: [-0.34, 0.05, 0.8], pelvisH: 0.62, lean: 0.62, ease: 'out' },
+      { t: 1.1, pos: [-4.7, 0, 1.6], yaw: 'face', pelvisH: 0.66, lean: 0.55, ease: 'soft' },
+      { t: 1.45, pos: [-4.65, 0, 1.7], yaw: 'face', rHand: [0.41, 1.28, 0.31], lHand: [-0.4, 1.25, 0.3], pelvisH: 1.18, lean: 0.05, twist: 0, rFoot: [0.3, 0, 0.3], lFoot: [-0.3, 0, -0.3], ease: 'soft' },
+      { t: 1.75, idle: 'scythe', y: 0, wScale: 0.015 },
     ],
   },
 
@@ -1206,21 +1225,22 @@ export const ACTIONS = {
   },
 };
 
-/** 庭园时间到：竖刀 → 刀指敌人（牢笼出刺）→ 举刀劈下（收束）。返回当前架势 */
+/** 庭园时间到：左手两指点在太阳穴、拂过额角，蔷薇从指间放出、在敌人四周长成穹顶牢笼 → 牢笼出刺 → 收束。返回当前架势 */
 export function cageSpec(stance) {
   return {
-    dur: 3.1, keepOut: 4.4, stance,
-    events: [{ t: 1.2, type: 'cageStrike' }, { t: 2.38, type: 'cageFinal' }],
-    trail: [[2.26, 2.42]],
+    dur: 4.65, keepOut: 4.4, stance,
+    events: [{ t: 1.22, type: 'roseRelease' }, { t: 2.96, type: 'cageStrike' }, { t: 4.04, type: 'cageFinal' }],
     keys: [
-      { t: 0.25, yaw: 'face', rHand: [0.18, 1.7, 0.55], blade: [0.12, 1, 0.22], edge: [0, -0.22, 1], lGrip: 1, lOff: -SWORD.lGrip, wScale: 1, insW: 0, ins: 0, lMouth: 0, sHold: 0, pelvisH: 1.42, lean: 0.03, twist: 0.1, side: 0 },
-      { t: 1.05, rHand: [0.18, 1.72, 0.55] },
-      { t: 1.2, rHand: [0.1, 1.6, 1.0], blade: [0, 0.05, 1], edge: [0, -1, 0], lGrip: 0, lHand: [-0.5, 1.4, -0.3], pelvisH: 1.25, lean: 0.25, twist: 0.2, ease: 'snap' },
-      { t: 2.05, rHand: [0.1, 1.62, 1.0] },
-      { t: 2.25, rHand: [0.2, 2.6, 0.2], blade: [0.1, 0.8, -0.6], lGrip: 1, pelvisH: 1.4, lean: -0.05, ease: 'out' },
-      { t: 2.38, rHand: [0.1, 1.1, 0.8], blade: [0, -0.6, 0.8], pelvisH: 1.05, lean: 0.4, ease: 'snap' },
-      { t: 2.7, rHand: [0.12, 1.12, 0.8] },
-      { t: 3.1, idle: stance },
+      { t: 0.32, yawF: -20, y: 0, lGrip: 0, lMouth: 0, insW: 0, ins: 0, sHold: 0, wScale: 1, pelvisH: 1.41, side: -0.06, lean: -0.04, twist: -0.19, lHand: [-0.46, 1.87, 0.32], rHand: [0.57, 1.31, -0.12], blade: [0.64, -0.24, -0.73], edge: [0, 1, 0], ease: 'soft' },
+      { t: 0.8, lHand: [-0.19, 2.86, 0.23], y: 0.09, side: 0.03, twist: -0.12, ease: 'soft' },
+      { t: 1.22, lHand: [-0.32, 2.91, -0.09], yawF: -9, y: 0.26, lFoot: [-0.22, 0.18, -0.39], rFoot: [0.17, 0.04, 0.12], ease: 'soft' },
+      { t: 1.78, lHand: [-0.91, 2.58, -0.16], rHand: [0.66, 1.54, 0.07], blade: [0.79, 0.12, -0.6], yawF: 8, y: 0.63, pelvisH: 1.44, side: 0.08, lFoot: [-0.34, 0.34, -0.49], ease: 'soft' },
+      { t: 2.48, lHand: [-1.12, 2.25, 0.13], y: 0.82, yawF: 26, twist: 0.24, rHand: [0.77, 1.69, 0.12], rFoot: [0.14, 0, 0.3], lFoot: [-0.29, 0.42, -0.52], ease: 'soft' },
+      { t: 2.96, lHand: [-0.67, 2.18, 0.57], y: 0.76, yawF: 18, lean: 0.07, rHand: [0.67, 1.82, -0.12], ease: 'soft' },
+      { t: 3.59, lHand: [-0.36, 1.99, 0.56], rHand: [0.46, 2.13, 0.06], blade: [0.3, 0.79, -0.53], y: 0.51, side: -0.03, twist: 0.12, ease: 'soft' },
+      { t: 4.04, y: 0.18, yawF: 2, rHand: [0.49, 1.58, 0.49], blade: [0.65, 0.03, 0.76], lHand: [-0.72, 1.85, -0.11], pelvisH: 1.35, rFoot: [0.29, 0, 0.37], lFoot: [-0.31, 0.08, -0.37], ease: 'soft' },
+      { t: 4.29, y: 0, pelvisH: 1.24, lean: 0.11, lFoot: [-0.31, 0, -0.37], ease: 'soft' },
+      { t: 4.65, idle: stance, yaw: 'face', y: 0, ease: 'soft' },
     ],
   };
 }
