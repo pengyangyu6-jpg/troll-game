@@ -382,7 +382,7 @@ export class Stickman {
     this.glowMat = new THREE.ShaderMaterial({
       uniforms: { uGlow: { value: 0 }, uTime: { value: 0 } },
       vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-      fragmentShader: 'uniform float uGlow, uTime; varying vec2 vUv; void main(){ float f = pow(vUv.y, 2.0) * (0.75 + 0.25 * sin(vUv.x * 40.0 - uTime * 9.0)); gl_FragColor = vec4(vec3(2.6, 0.45, 0.8) * f * uGlow, 1.0); }',
+      fragmentShader: 'uniform float uGlow, uTime; varying vec2 vUv; void main(){ float f = clamp(vUv.y, 0.0, 1.0) * clamp(vUv.y, 0.0, 1.0) * (0.75 + 0.25 * sin(vUv.x * 40.0 - uTime * 9.0)); gl_FragColor = vec4(vec3(2.6, 0.45, 0.8) * f * uGlow, 1.0); }',
       blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, side: THREE.DoubleSide,
     });
     const glow = new THREE.Mesh(edgeGlowGeometry(), this.glowMat);

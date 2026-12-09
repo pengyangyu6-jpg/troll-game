@@ -168,6 +168,14 @@ function applyEnv(k) {
 const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 });
 const composer = new EffectComposer(renderer, rt);
 composer.addPass(new RenderPass(scene, camera));
+// 着色器偶尔算出的 NaN / 无穷大像素会被泛光放大成一块块黑色方形：进泛光之前先把它们清掉
+composer.addPass(
+  new ShaderPass({
+    uniforms: { tDiffuse: { value: null } },
+    vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: 'uniform sampler2D tDiffuse; varying vec2 vUv; void main(){ vec4 c = texture2D(tDiffuse, vUv); if (any(isnan(c)) || any(isinf(c))) c = vec4(0.0, 0.0, 0.0, 1.0); gl_FragColor = min(max(c, vec4(0.0)), vec4(256.0)); }',
+  }),
+);
 const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.62, 0.12, 2.2); // 半径小一些：光晕集中在发光物附近，不会整屏发雾
 composer.addPass(bloom);
 const screen = new ShaderPass(ScreenShader);
@@ -901,7 +909,7 @@ function makeQi() {
     vertexShader: QI_VS,
     fragmentShader: `uniform float uA; uniform vec3 uCore, uEdge; varying vec2 vUv;
 void main(){
-  float tip = pow(sin(3.14159 * vUv.x), 0.6), o = vUv.y;
+  float tip = pow(max(sin(3.14159 * clamp(vUv.x, 0.0, 1.0)), 0.0), 0.6), o = clamp(vUv.y, 0.0, 1.0);
   vec3 col = mix(uEdge, uCore, smoothstep(0.82, 1.0, o));
   gl_FragColor = vec4(col, tip * smoothstep(0.55, 0.97, o) * uA);
 }`,
@@ -912,7 +920,7 @@ void main(){
     vertexShader: QI_VS,
     fragmentShader: `uniform float uA; varying vec2 vUv;
 void main(){
-  float tip = pow(sin(3.14159 * vUv.x), 0.7), o = vUv.y;
+  float tip = pow(max(sin(3.14159 * clamp(vUv.x, 0.0, 1.0)), 0.0), 0.7), o = clamp(vUv.y, 0.0, 1.0);
   vec3 col = mix(vec3(0.14, 0.0, 0.03), vec3(0.72, 0.03, 0.17), smoothstep(0.15, 0.9, o));
   gl_FragColor = vec4(col, tip * smoothstep(0.0, 0.28, o) * 0.93 * uA);
 }`,
@@ -3089,7 +3097,7 @@ requestAnimationFrame(frame);
 
 // 调试 / 自动测试用
 window.__fight = {
-  G, stick, slime, rose, slash, sparks, enchant, camera, press, render, bloom, screen, witch, minions, gfx, field, bolts, shards, reduceOx, oxidize, jelly, KICK, switchTo, attackDown, attackUp, startBurst, hold,
+  G, stick, slime, rose, slash, sparks, enchant, camera, press, render, bloom, screen, composer, witch, minions, gfx, field, bolts, shards, reduceOx, oxidize, jelly, KICK, switchTo, attackDown, attackUp, startBurst, hold,
   get roseArt() {
     return roseArt;
   },

@@ -408,8 +408,9 @@ void main(){
   float arms = smoothstep(0.15, 0.95, sp) * smoothstep(0.04, 0.3, r);
   float sp2 = sin(a * 9.0 + log(r + 0.03) * 12.0 + uT * 6.5);
   float fine = smoothstep(0.7, 1.0, sp2) * smoothstep(0.1, 0.5, r) * 0.6;
-  float rim = exp(-pow((1.0 - r) / 0.03, 2.0));
-  float tick = exp(-pow((0.9 - r) / 0.007, 2.0)) * step(0.45, fract(a * 36.0 / 6.2831853 - uT * 0.15));
+  float rq = (1.0 - r) / 0.03, tq = (0.9 - r) / 0.007;
+  float rim = exp(-rq * rq);
+  float tick = exp(-tq * tq) * step(0.45, fract(a * 36.0 / 6.2831853 - uT * 0.15));
   float core = 1.0 - smoothstep(0.0, 0.28, r);
   vec3 col = vec3(0.01, 0.04, 0.1) + vec3(0.1, 0.55, 1.1) * (arms * 0.75 + fine) * (1.0 - r * 0.4) + vec3(0.5, 2.0, 3.2) * (rim + tick * 0.8);
   float alpha = (0.36 + 0.42 * core + 0.25 * arms) * smoothstep(1.0, 0.9, r) + rim + tick * 0.6;

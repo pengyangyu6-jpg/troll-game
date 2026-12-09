@@ -1470,7 +1470,8 @@ void main(){
   // 主斩痕两侧各一道断续的细划痕
   float s1 = (1.0 - smoothstep(0.4, 1.0, abs(v - c0 + 0.21 + wob * 0.4) / 0.028)) * step(0.35, vn(a * 13.0 + 7.0));
   float s2 = (1.0 - smoothstep(0.4, 1.0, abs(v - c0 - 0.23) / 0.022)) * step(0.45, vn(a * 17.0 + 2.0));
-  float scorch = exp(-pow((v - c0) / 0.28, 2.0)) * 0.28;
+  float sc = (v - c0) / 0.28;
+  float scorch = exp(-sc * sc) * 0.28;
   float lead = smoothstep(uReveal - 0.2, uReveal, prog) * step(uReveal, 0.999);
   float core = exp(-d0 * d0 * 3.0) * cut;
   float mask = max(cut, max(s1 * 0.75, s2 * 0.6));
