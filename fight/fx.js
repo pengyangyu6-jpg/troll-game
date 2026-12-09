@@ -1693,7 +1693,7 @@ void main(){
 void main(){
   float m = min(vB.x, min(vB.y, vB.z));
   float edge = 1.0 - smoothstep(0.0, 0.07, m);
-  float glint = pow(1.0 - vF, 4.0);
+  float glint = pow(max(1.0 - vF, 0.0), 4.0);
   vec3 col = mix(vec3(0.16, 0.0, 0.03), vec3(1.0, 0.86, 0.9) * 1.6, glint) + vec3(2.2, 0.35, 0.5) * edge;
   gl_FragColor = vec4(col, 0.28 + 0.5 * glint + 0.7 * edge);
 }`,
