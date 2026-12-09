@@ -1070,10 +1070,10 @@ export const ACTIONS = {
       { t: 0.95, idle: 'guard' },
     ],
   },
-  // 镰刀四段的节奏都是：下蹲 / 收势蓄力 → 一瞬间甩出（镰刀伸长砸到地上）→ 顺势带过 → 收回
-  // 第一段：十字 · 起翎 —— 下蹲蹬地跃上半空，举镰拧腰，0.62 秒镰尖砸地、横着犁过糰子
+  // 镰刀四段都在空中斩，镰刀不碰地：下蹲 / 收势蓄力 → 一瞬间大斩甩出剑气 → 顺势带过 → 收回；剑气落到地上留下痕迹
+  // 第一段：十字 · 起翎 —— 下蹲蹬地跃上半空，举镰拧腰，0.68 秒大斩，剑气落地横着犁过糰子
   s1: {
-    dur: 1.3, stage: '十字 · 起翎', trail: [], keepOut: 0, cancel: 1.0, ghost: [[0.17, 0.42]], floor: true,
+    dur: 1.3, stage: '十字 · 起翎', trail: [[0.58, 0.82]], keepOut: 0, cancel: 1.0, ghost: [[0.17, 0.42], [0.6, 0.78]], floor: true,
     events: [{ t: 0, type: 'aerialFrame', stage: 1 }, { t: 0.2, type: 'kickoff' }, { t: 1.0, type: 'stage' }],
     keys: [
       { t: 0.12, pos: [-1.3, 0, 5.3], yaw: 'face', rHand: [0.45, 1.0, -0.15], blade: [0.3, -0.45, -0.84], lHand: [-0.3, 1.0, 0.38], lGrip: 0, lMouth: 0, ins: 0, insW: 0, sHold: 0, edge: [0, -1, 0.15], wScale: 1, pelvisH: 0.9, lean: 0.34, twist: -0.25, side: 0, rFoot: [0.36, 0, 0.42], lFoot: [-0.36, 0, -0.36], ease: 'out' },
@@ -1086,9 +1086,9 @@ export const ACTIONS = {
       { t: 1.3, pos: [-5.05, 3.36, 1.95], yaw: 'face', rHand: [0.53, 1.64, 0.45], blade: [0.57, 0.06, 0.82], lHand: [-0.92, 2.2, -0.26], twist: 0.1, lean: -0.06, ease: 'soft' },
     ],
   },
-  // 第二段：十字 · 交映 —— 再拧一次腰，0.40 秒镰尖从远处砸下、朝镜头这边犁回来
+  // 第二段：十字 · 交映 —— 再拧一次腰，0.46 秒大斩，剑气落在远处、朝镜头这边犁回来
   s2: {
-    dur: 1.15, stage: '十字 · 交映', trail: [], keepOut: 0, cancel: 0.9, ghost: [[0.3, 0.5]],
+    dur: 1.15, stage: '十字 · 交映', trail: [[0.36, 0.62]], keepOut: 0, cancel: 0.9, ghost: [[0.3, 0.5]],
     events: [{ t: 0, type: 'aerialFrame', stage: 2 }, { t: 0.85, type: 'stage' }],
     keys: [
       { t: 0.2, pos: [-5.23, 3.6, 0.9], yaw: 'face', rHand: [0.4, 2.66, -0.13], blade: [0.1, 0.88, -0.47], lHand: [-0.92, 2.2, -0.26], lGrip: 0, lMouth: 0, ins: 0, insW: 0, sHold: 0, edge: [0, -1, 0.15], wScale: 1, twist: -0.54, lean: -0.06, side: 0.07, pelvisH: 1.4, lFoot: [-0.36, 0.37, -0.45], rFoot: [0.19, 0.02, 0.31], ease: 'out' },
@@ -1099,19 +1099,22 @@ export const ACTIONS = {
       { t: 1.15, pos: [-5.38, 4.03, -0.48], yaw: 'face', rHand: [0.56, 1.85, 0.27], blade: [0.83, 0.2, 0.5], twist: 0.08, lean: -0.06, ease: 'soft' },
     ],
   },
-  // 第三段：高空 · 玫瑰刻印 —— 升得更高，镰尖绕着糰子刻五瓣花：五拍，每一拍戳进花瓣的凹口
+  // 第三段：高空 · 双环化花 —— 升得更高，镰刀平伸、整个人在空中回旋两圈。每转完一圈甩出一道圆环剑气，
+  // 落到糰子脚下成为一个圆；两个圆随后自己变成五瓣花纹（外圈大花瓣、内圈小花瓣）
   s3: {
-    dur: 1.8, stage: '高空 · 玫瑰刻印', trail: [], keepOut: 0, cancel: 1.62,
-    events: [{ t: 0, type: 'aerialFrame', stage: 3 }, { t: 1.55, type: 'stage' }],
+    dur: 1.8, stage: '高空 · 双环化花', trail: [[0.36, 1.26]], keepOut: 0, cancel: 1.62, ghost: [[0.4, 1.22]],
+    events: [{ t: 0, type: 'aerialFrame', stage: 3 }, { t: 0.8, type: 'qiRing', k: 1 }, { t: 1.22, type: 'qiRing', k: 2 }, { t: 1.55, type: 'stage' }],
     keys: [
-      { t: 0.3, pos: [-5.15, 5.7, -0.38], yaw: 'face', rHand: [0.4, 2.66, -0.13], blade: [0.28, 0.88, -0.36], lHand: [-0.92, 2.2, -0.26], lGrip: 0, lMouth: 0, ins: 0, insW: 0, sHold: 0, edge: [0, -1, 0.15], wScale: 1, twist: -0.51, lean: -0.06, side: 0.07, pelvisH: 1.4, lFoot: [-0.36, 0.37, -0.45], rFoot: [0.19, 0.02, 0.31], ease: 'out' },
-      { t: 0.46, pos: [-5.1, 6.0, -0.5], yaw: 'face', rHand: [0.25, 2.8, -0.4], blade: [-0.1, 0.75, -0.66], lHand: [-0.95, 2.1, -0.1], twist: -0.88, lean: -0.16, ease: 'soft' },
-      { t: 0.7, pos: [-5.1, 6.05, -0.55], yaw: 'face', rHand: [0.66, 1.6, 0.5], blade: [0.9, -0.35, 0.3], lHand: [-0.8, 1.9, -0.35], twist: 0.52, lean: 0.2, ease: 'snap' },
-      { t: 0.9, pos: [-5.18, 6.14, -0.5], yaw: 'face', rHand: [0.15, 1.65, 0.75], blade: [-0.55, -0.55, 0.6], lHand: [-0.7, 2.3, -0.2], twist: -0.38, lean: 0.12, ease: 'snap' },
-      { t: 1.1, pos: [-5.12, 6.05, -0.5], yaw: 'face', rHand: [0.66, 1.6, 0.5], blade: [0.9, -0.35, 0.3], lHand: [-0.8, 1.9, -0.35], twist: 0.55, lean: 0.2, ease: 'snap' },
-      { t: 1.3, pos: [-5.2, 6.14, -0.45], yaw: 'face', rHand: [0.15, 1.65, 0.75], blade: [-0.55, -0.55, 0.6], lHand: [-0.7, 2.3, -0.2], twist: -0.4, lean: 0.12, ease: 'snap' },
-      { t: 1.5, pos: [-5.25, 6.0, -0.4], yaw: 'face', rHand: [0.6, 1.4, 0.62], blade: [0.7, -0.6, 0.4], lHand: [-0.85, 1.8, -0.4], twist: 0.7, lean: 0.3, ease: 'snap' },
-      { t: 1.8, pos: [-5.4, 5.88, -0.15], yaw: 'face', rHand: [0.54, 1.87, 0.42], blade: [0.65, -0.42, 0.63], lHand: [-0.92, 2.2, -0.26], twist: 0.07, lean: -0.06, ease: 'soft' },
+      { t: 0.22, pos: [-5.15, 5.7, -0.38], yawF: -50, rHand: [0.5, 1.8, -0.4], blade: [0.8, -0.05, -0.6], lHand: [-0.8, 2.0, 0.1], lGrip: 0, lMouth: 0, ins: 0, insW: 0, sHold: 0, edge: [0, -1, 0.15], wScale: 1, twist: -0.7, lean: -0.04, side: 0.05, pelvisH: 1.4, lFoot: [-0.36, 0.37, -0.45], rFoot: [0.19, 0.02, 0.31], ease: 'out' },
+      { t: 0.38, pos: [-5.1, 5.95, -0.45], yawF: 0, rHand: [0.85, 1.55, 0.1], blade: [0.98, -0.18, 0.05], lHand: [-0.85, 1.75, -0.1], twist: 0.15, lean: 0.12, lFoot: [-0.3, 0.45, -0.35], rFoot: [0.25, 0.3, 0.3], ease: 'in' },
+      { t: 0.52, pos: [-5.1, 6.05, -0.5], yawF: 120, ease: 'lin' },
+      { t: 0.66, pos: [-5.12, 6.1, -0.5], yawF: 240, ease: 'lin' },
+      { t: 0.8, pos: [-5.14, 6.12, -0.5], yawF: 360, ease: 'lin' },
+      { t: 0.94, pos: [-5.16, 6.14, -0.48], yawF: 480, ease: 'lin' },
+      { t: 1.08, pos: [-5.18, 6.15, -0.46], yawF: 600, ease: 'lin' },
+      { t: 1.22, pos: [-5.2, 6.12, -0.44], yawF: 720, ease: 'lin' },
+      { t: 1.45, pos: [-5.28, 6.02, -0.3], yawF: 745, rHand: [0.55, 1.6, 0.55], blade: [0.6, -0.45, 0.66], lHand: [-0.85, 2.0, -0.3], twist: 0.45, lean: 0.2, ease: 'out' },
+      { t: 1.8, pos: [-5.4, 5.88, -0.15], yawF: 720, rHand: [0.54, 1.87, 0.42], blade: [0.65, -0.42, 0.63], lHand: [-0.92, 2.2, -0.26], twist: 0.07, lean: -0.06, lFoot: [-0.36, 0.37, -0.45], rFoot: [0.19, 0.02, 0.31], ease: 'soft' },
     ],
   },
   // 第四段：收镰 · 千瓣初绽 —— 镰刀收起，俯冲单膝落地、手掌拍地；地上的花被震开，0.3 秒后引爆

@@ -10,7 +10,7 @@ export const ATK = 1000;
 
 /* ---------------- 蔷薇剑士 ---------------- */
 export const SWORD_DMG = {
-  scythe: { s1: 4280, s2: 7240, beat: 1680, beatLast: 3360, bloom: 18880 },
+  scythe: { s1: 4280, s2: 7240, ring: 3360, flower: 3360, bloom: 18880 },
   scytheDur: 25, scytheCd: 5, breathPerStage: 0.125,
   iaiMinion: 38000,
   ultCd: 14, ultFollow: 0.42, domainDur: 18,
@@ -74,11 +74,11 @@ function swordDoc() {
       },
       {
         key: 'E', title: '蔷薇之镰',
-        desc: `刀化为长柄巨镰，持续 ${S.scytheDur} 秒；镰刀收回后冷却 ${S.scytheCd} 秒。镰刀形态下点按 J 四次，用镰尖在地上写字：`,
+        desc: `刀化为长柄巨镰，持续 ${S.scytheDur} 秒；镰刀收回后冷却 ${S.scytheCd} 秒。镰刀形态下点按 J 四次，在空中斩出剑气，剑气落到地上留下纹路：`,
         lines: [
-          `十字 · 起翎：${pct(sc.s1)}，镰尖划过的每只糰子各算一次`,
-          `十字 · 交映：${pct(sc.s2)}，同上`,
-          `高空 · 玫瑰刻印：五拍，每拍对花里所有糰子 ${pct(sc.beat)}，第五拍 ${pct(sc.beatLast)}`,
+          `十字 · 起翎：空中大斩，剑气落地沿直线划出十字的第一笔，${pct(sc.s1)}，剑气扫过的每只糰子各算一次`,
+          `十字 · 交映：第二笔，${pct(sc.s2)}，同上`,
+          `高空 · 双环化花：空中回旋两圈，斩出两道圆环剑气落到地上，每道对花里所有糰子 ${pct(sc.ring)}；两个圆随即化成五瓣花纹，再 ${pct(sc.flower)}`,
           `收镰 · 千瓣初绽：俯冲落地，0.3 秒后整朵花引爆，对花里所有糰子 ${pct(sc.bloom)}`,
           `每打完一段，蔷薇之息 +${S.breathPerStage * 100}%`,
         ],
@@ -125,6 +125,7 @@ function redoxDoc() {
       {
         key: '被动', title: '还原伤害',
         desc: `氧化数每降低 1，糰子就受到 ${num(R.reduceDmg)} 点固定伤害：不浮动、不暴击、不吃倍率。氧化数升高不会直接造成伤害。`,
+        lines: ['氧化 = 失去电子：每升 1 价，一颗 e⁻ 从糰子的氮里飞出去，被术士的原子收走', '还原 = 得到电子：每降 1 价，一颗 e⁻ 飞进糰子的氮，到达的那一刻才降价、打出伤害'],
       },
       {
         key: 'J', title: '普攻 · 氧化弹',

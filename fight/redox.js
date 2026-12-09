@@ -3,6 +3,7 @@
  *   Caster        与剑士同一套火柴人骨架：深蓝身体、尖帽、长袍、长发、发光的眼睛；
  *                 身旁漂浮着一个氮原子（原子核 + 两层电子轨道：内层 2 个、外层 5 个电子），施法时移到手前。
  *   OxBolts       普攻射出的氧原子弹：炽白的核心包着一层橙红的光，沿弧线飞向目标并拖出火星。
+ *   Electrons     电子转移：标着 e⁻ 的小球。氧化时从糰子身上的氮飞出去，还原时飞进来，到达的一刻价态才改变。
  *   ElectronField E「电子还原」：地面青蓝色的电子旋涡，上空悬着一颗带三条轨道的原子；
  *                 持续把领域里的小糰子吸向中心。
  */
@@ -243,6 +244,91 @@ export class Caster {
     this.halo.material.color.copy(base).multiplyScalar(1.4);
     this.halo.material.opacity = 0.45 + 0.35 * k + 0.1 * Math.sin(this.clock * 5);
     this.trimMat.emissiveIntensity = 1.4 + 0.6 * Math.sin(this.clock * 3);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 电子：氧化 = 糰子身上的氮失去电子（飞出去），还原 = 得到电子（飞进来）。     */
+/* 每个电子是一颗标着「e⁻」的小球，沿弧线飞、拖出青色光点，到达时才算转移完成。 */
+/* ------------------------------------------------------------------ */
+function electronTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d');
+  const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gr.addColorStop(0, 'rgba(210,250,255,1)');
+  gr.addColorStop(0.42, 'rgba(95,227,255,0.85)');
+  gr.addColorStop(0.62, 'rgba(61,139,255,0.35)');
+  gr.addColorStop(1, 'rgba(61,139,255,0)');
+  g.fillStyle = gr;
+  g.fillRect(0, 0, 128, 128);
+  g.beginPath();
+  g.arc(64, 64, 31, 0, Math.PI * 2);
+  g.fillStyle = '#0b2f63';
+  g.fill();
+  g.lineWidth = 5;
+  g.strokeStyle = '#c4f6ff';
+  g.stroke();
+  g.fillStyle = '#ffffff';
+  g.font = 'italic 900 44px system-ui, sans-serif';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText('e', 58, 68);
+  g.fillRect(70, 43, 15, 6); // 右上角的负号
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+export class Electrons {
+  constructor(scene, sparks) {
+    this.scene = scene;
+    this.sparks = sparks;
+    this.mat = new THREE.SpriteMaterial({ map: electronTexture(), transparent: true, depthWrite: false, depthTest: false });
+    this.list = [];
+  }
+  /** from → to（to 可以是返回位置的函数：目标在动时一路追着它）；arc 弧线高度；onArrive 到达时调用 */
+  send(from, to, { dur = 0.3, delay = 0, arc = 1, side = 0, size = 0.5, onArrive = null } = {}) {
+    const s = new THREE.Sprite(this.mat);
+    s.renderOrder = 14;
+    s.visible = false;
+    this.scene.add(s);
+    const goal = typeof to === 'function' ? to : () => to;
+    this.list.push({ s, from: from.clone(), goal, dur, delay, arc, side, size, onArrive, t: 0, prev: from.clone(), spin: rr(0, 6.28) });
+  }
+  get busy() {
+    return this.list.length > 0;
+  }
+  update(dt) {
+    for (const e of this.list) {
+      if (e.delay > 0) {
+        e.delay -= dt;
+        continue;
+      }
+      e.s.visible = true;
+      e.t += dt;
+      const u = Math.min(1, e.t / e.dur), to = e.goal();
+      // 弧线：中点抬高，side 往一侧偏，几颗同时飞时不会叠成一颗
+      const dir = to.clone().sub(e.from), len = dir.length();
+      const lat = new V3().crossVectors(dir, UP).normalize();
+      const mid = e.from.clone().lerp(to, 0.5).add(new V3(0, e.arc * Math.min(1.6, 0.25 + len * 0.18), 0)).addScaledVector(lat, e.side * len * 0.22);
+      const w = u * u * (3 - 2 * u) * 0.35 + u * 0.65;
+      const p = e.from.clone().multiplyScalar((1 - w) * (1 - w)).addScaledVector(mid, 2 * w * (1 - w)).addScaledVector(to, w * w);
+      e.s.position.copy(p);
+      e.s.scale.setScalar(e.size * Math.min(1, e.t / 0.06) * (1 + 0.1 * Math.sin(e.t * 30 + e.spin)));
+      if (dt > 0 && this.sparks) {
+        const n = Math.ceil(dt * 120);
+        for (let k = 0; k < n; k++)
+          this.sparks.emit(e.prev.clone().lerp(p, rnd()).add(new V3(rr(-0.06, 0.06), rr(-0.06, 0.06), rr(-0.06, 0.06))), new V3(rr(-0.5, 0.5), rr(-0.2, 0.6), rr(-0.5, 0.5)), { color: PC_E[(rnd() * 4) | 0], i: rr(3, 4.6), size: rr(0.025, 0.05), life: rr(0.18, 0.34), drag: 3 });
+      }
+      e.prev.copy(p);
+      if (u >= 1) {
+        e.done = true;
+        this.scene.remove(e.s);
+        this.sparks?.burst(p, 14, { speed: [1.5, 4], colors: PC_E, i: 4.4, size: [0.03, 0.05], life: [0.15, 0.3], drag: 3 });
+        e.onArrive?.(p);
+      }
+    }
+    this.list = this.list.filter((e) => !e.done);
   }
 }
 
