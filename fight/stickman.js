@@ -45,7 +45,7 @@ const T = {
   sheathed: { pelvisH: 1.5, lean: 0.05, twist: 0.08, side: 0, rHand: [0.1, 1.4, 0.3], blade: [-0.3, -0.4, -0.85], edge: [0, 1, 0], lGrip: 0, lHand: [-0.3, 1.3, 0.3], lMouth: 1, rFoot: [0.24, 0, 0.2], lFoot: [-0.26, 0, -0.14], sMouth: [-0.58, 1.68, 0.27], sDir: [-0.93, -0.15, -0.33], sHold: 0, ins: SWORD.blade, insW: 1, wScale: 1, lOff: -0.31 },
   // 蔷薇之镰：双手持长柄镰，镰刃悬在身前
   scythe: { pelvisH: 1.36, lean: 0.08, twist: -0.15, side: 0, rHand: [0.32, 1.75, 0.35], blade: [0.3, 0.75, 0.55], edge: [-0.9, 0, 0.5], lGrip: 1, lOff: -0.75, lHand: [0.1, 1.2, 0], lMouth: 0, rFoot: [0.36, 0, 0.44], lFoot: [-0.38, 0, -0.42], sMouth: [-0.58, 1.68, 0.27], sDir: [-0.93, -0.15, -0.33], sHold: 0, ins: 0, insW: 0, wScale: 1 },
-  // 月蚀魔女：站姿挺直，右手抬向身旁的月轮
+  // 氮素术士：站姿挺直，右手抬向身旁的氮原子
   witch: { pelvisH: 1.5, lean: 0.02, twist: 0.15, side: 0, rHand: [0.45, 1.55, 0.35], blade: [0, 1, 0], edge: [0, 0, 1], lGrip: 0, lHand: [-0.35, 1.2, 0.2], lMouth: 0, rFoot: [0.16, 0, 0.1], lFoot: [-0.16, 0, -0.06], sMouth: [-0.58, 1.68, 0.27], sDir: [-0.93, -0.15, -0.33], sHold: 0, ins: 0, insW: 0, wScale: 1, lOff: 0 },
 };
 function template(name) {
@@ -1177,10 +1177,10 @@ export const ACTIONS = {
     ],
   },
 
-  /* ================= 月蚀魔女 ================= */
+  /* ================= 氮素术士（氧化还原） ================= */
   w1: {
     dur: 0.52, cancel: 0.26, stance: 'witch',
-    events: [{ t: 0.17, type: 'moon', n: 1 }],
+    events: [{ t: 0.17, type: 'bolt', n: 1 }],
     keys: [
       { t: 0.1, yaw: 'face', rHand: [0.55, 1.8, 0.1], lHand: [-0.35, 1.3, 0.3], twist: -0.35, lean: -0.03, lGrip: 0 },
       { t: 0.18, rHand: [0.3, 1.72, 0.95], twist: 0.2, lean: 0.12, ease: 'snap' },
@@ -1189,7 +1189,7 @@ export const ACTIONS = {
   },
   w2: {
     dur: 0.56, cancel: 0.28, stance: 'witch',
-    events: [{ t: 0.19, type: 'moon', n: 2 }],
+    events: [{ t: 0.19, type: 'bolt', n: 2 }],
     keys: [
       { t: 0.1, yaw: 'face', lHand: [0.35, 1.65, 0.45], rHand: [0.45, 1.4, 0.2], twist: -0.45, lGrip: 0 },
       { t: 0.2, lHand: [-0.75, 1.55, 0.65], twist: 0.38, lean: 0.1, ease: 'snap' },
@@ -1198,7 +1198,7 @@ export const ACTIONS = {
   },
   w3: {
     dur: 0.82, stance: 'witch',
-    events: [{ t: 0.33, type: 'moon', n: 3 }],
+    events: [{ t: 0.33, type: 'bolt', n: 3 }],
     keys: [
       { t: 0.2, yaw: 'face', y: 0.3, rHand: [0.3, 2.35, 0.2], lHand: [-0.3, 2.35, 0.2], pelvisH: 1.55, lean: -0.1, lGrip: 0, rFoot: [0.16, 0.1, 0.1], lFoot: [-0.16, 0.2, -0.06] },
       { t: 0.34, y: 0, rHand: [0.25, 1.68, 0.92], lHand: [-0.25, 1.68, 0.92], lean: 0.16, pelvisH: 1.42, rFoot: [0.2, 0, 0.18], lFoot: [-0.2, 0, -0.12], ease: 'snap' },
@@ -1207,12 +1207,25 @@ export const ACTIONS = {
   },
   wE: {
     dur: 1.25, stance: 'witch',
-    events: [{ t: 0.05, type: 'eclipseCharge' }, { t: 0.6, type: 'eclipse' }],
+    events: [{ t: 0.05, type: 'eCharge' }, { t: 0.6, type: 'eField' }],
     keys: [
       { t: 0.3, yaw: 'face', rHand: [0.38, 2.6, 0.15], lHand: [-0.38, 2.6, 0.15], pelvisH: 1.56, lean: -0.14, twist: 0, lGrip: 0 },
       { t: 0.5, rHand: [0.36, 2.66, 0.12], lHand: [-0.36, 2.66, 0.12] },
       { t: 0.62, rHand: [0.4, 1.4, 0.88], lHand: [-0.4, 1.4, 0.88], lean: 0.2, pelvisH: 1.34, ease: 'snap' },
       { t: 1.25, idle: 'witch' },
+    ],
+  },
+  // 氮素术士 Q「全还原」：双手托起原子（先挂上高价态），收到胸前，再向前推出电子流
+  wQ: {
+    dur: 2.1, stance: 'witch',
+    events: [{ t: 0.05, type: 'oxCharge' }, { t: 0.55, type: 'oxAll' }, { t: 1.05, type: 'reduceAll' }],
+    keys: [
+      { t: 0.3, yaw: 'face', rHand: [0.38, 2.6, 0.15], lHand: [-0.38, 2.6, 0.15], pelvisH: 1.56, lean: -0.14, twist: 0, lGrip: 0 },
+      { t: 0.56, rHand: [0.62, 2.7, 0.35], lHand: [-0.62, 2.7, 0.35], lean: -0.18, ease: 'snap' },
+      { t: 0.92, rHand: [0.22, 1.75, 0.2], lHand: [-0.22, 1.75, 0.2], pelvisH: 1.44, lean: -0.08, twist: -0.12, ease: 'soft' },
+      { t: 1.06, rHand: [0.4, 1.45, 0.98], lHand: [-0.4, 1.45, 0.98], lean: 0.26, pelvisH: 1.3, twist: 0, rFoot: [0.2, 0, 0.32], lFoot: [-0.2, 0, -0.22], ease: 'snap' },
+      { t: 1.5, rHand: [0.42, 1.5, 0.9], lHand: [-0.42, 1.5, 0.9], lean: 0.2, pelvisH: 1.34 },
+      { t: 2.1, idle: 'witch' },
     ],
   },
   wIn: {

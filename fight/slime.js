@@ -1,7 +1,7 @@
 /*
  * slime.js — 莓莓糰子（用户提供的 Berry Mochi 模型）作为对手：
  * 自带 Idle / Hit / Hop 三段动画，另加受击闪白、果冻回弹、击退、被蔷薇束缚时的颤动。
- * 同一个模型也用来生成场上的小糰子（cloneFrom），它们有自己的位置（home）、血量和月蚀印记。
+ * 同一个模型也用来生成场上的小糰子（cloneFrom），它们有自己的位置（home）、血量，以及身上挂着的氮的氧化数。
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -12,7 +12,8 @@ export class Slime {
   constructor(scale = 1.2) {
     this.scale = scale;
     this.home = new THREE.Vector3(); // 站位（主糰子在原点）
-    this.mark = 0; // 月蚀印记剩余秒数
+    this.ox = null; // 身上氮原子的氧化数（-3 ~ +5；null = 没挂氮）
+    this.oxFlash = 0; // 价态变化时闪一下
     this.alive = true;
     this.minion = false;
     this.group = new THREE.Group(); // 位置 / 击退
@@ -237,13 +238,23 @@ export class Slime {
     const s = clamp(this.sq.x, -0.3, 0.3);
     this.body.scale.set(this.scale * (1 - s * 0.55 + tremble), this.scale * (1 + s), this.scale * (1 - s * 0.55 - tremble));
     this.group.position.set(this.home.x + this.kb.x, this.lift.y, this.home.z + this.kb.z);
-    this.mark = Math.max(0, this.mark - dt);
+    this.oxFlash = Math.max(0, this.oxFlash - dt * 3);
     // 闪白
     this.flash = Math.max(0, this.flash - dt * 5);
     const f = this.flash * this.flash;
     // 闪白保持在泛光阈值以下，避免整屏发雾
-    // 带月蚀印记时微微透出紫光
-    const mk = this.mark > 0 ? 0.08 + 0.04 * Math.sin(this.time * 6) : 0;
-    for (const m of this.materials || []) m.emissive.setRGB(f * 0.5 + mk * 0.7, f * 0.4 + mk * 0.2, f * 0.43 + mk);
+    // 挂着氮时透出一点价态的颜色：高价偏橙红，低价偏青蓝
+    let tr = 0, tg = 0, tb = 0;
+    if (this.ox !== null) {
+      const w = 0.05 + 0.03 * Math.sin(this.time * 5) + this.oxFlash * 0.35;
+      if (this.ox > 0) {
+        const k = this.ox / 5;
+        [tr, tg, tb] = [w * (0.6 + 0.6 * k), w * (0.35 + 0.1 * k), w * 0.12];
+      } else if (this.ox < 0) {
+        const k = -this.ox / 3;
+        [tr, tg, tb] = [w * 0.15, w * (0.5 + 0.3 * k), w * (0.7 + 0.4 * k)];
+      } else tr = tg = tb = w * 0.5;
+    }
+    for (const m of this.materials || []) m.emissive.setRGB(f * 0.5 + tr, f * 0.4 + tg, f * 0.43 + tb);
   }
 }

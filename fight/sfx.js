@@ -180,6 +180,21 @@ export const SFX = {
     hiss(t, 0.4, { type: 'highpass', f0: 3200, gain: 0.3, wet: 0.3 });
     tone(t, 0.3, { f0: 110, f1: 40, gain: 0.5 });
   },
+  /** 还原：清脆的电音。ox 是还原后的氧化数，越低音越低——一路还原下去就是一串下行音阶 */
+  zap(ox = 0) {
+    if (!ready() || !gate('zap', 40)) return;
+    const t = ctx.currentTime, f = 520 * Math.pow(2, (ox + 3) / 6);
+    tone(t, 0.11, { type: 'triangle', f0: f * 2, f1: f, gain: 0.09, wet: 0.25 });
+    tone(t, 0.06, { type: 'square', f0: f * 4, f1: f * 1.5, gain: 0.025 });
+    hiss(t, 0.04, { type: 'highpass', f0: 5200, gain: 0.07 });
+  },
+  /** 氧化：上扬的嘶嘶声 */
+  oxidize(k = 1) {
+    if (!ready() || !gate('oxidize', 50)) return;
+    const t = ctx.currentTime;
+    hiss(t, 0.14, { f0: 900, f1: 3400, q: 2, gain: 0.12 * k });
+    tone(t, 0.12, { type: 'triangle', f0: 480, f1: 1250, gain: 0.06 * k });
+  },
   /** 落地 */
   land(k = 1) {
     if (!ready() || !gate('land', 90)) return;

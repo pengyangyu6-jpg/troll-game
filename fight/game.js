@@ -1,13 +1,16 @@
 /*
- * game.js — 蔷薇剑士 & 月蚀魔女 vs 莓莓糰子
+ * game.js — 蔷薇剑士 & 氮素术士 vs 莓莓糰子（技能数值与说明见 skills.js，H 键打开技能说明）
  *   蔷薇剑士
  *     J / 普攻按钮：普攻（太刀四连，收尾甩刀）
- *     E：蔷薇之镰 —— 太刀化作暗红的长柄镰刀，普攻变为四段镰刀攻击：
- *        环形斩击 → 三重旋舞 → 巨镰蓄势 → 蔷薇裂地斩（每完成一段 +12.5%「蔷薇之息」）
+ *     E：蔷薇之镰 —— 太刀化作暗红的长柄镰刀，普攻变为四段地面书法：
+ *        十字 · 起翎 → 十字 · 交映 → 高空 · 玫瑰刻印 → 收镰 · 千瓣初绽（每完成一段 +12.5%「蔷薇之息」）
  *     蔷薇之息满时长按 J：镰刀变回太刀，拔刀斩（蔷薇缚身 → 收刀 → 迟来的一击），耗尽能量
  *     Q（或 R）：终结技「蔷薇庭园」
- *   月蚀魔女（按 2 切换；按 1 切回剑士时触发登场技「蔷薇·断界」）
- *     J：紫黑月刃（远程三连）  E：月蚀领域 —— 重力场把敌人吸向中心并打上「月蚀印记」，剑士斩击印记目标会追加伤害
+ *     被动「还原剂」：命中挂着氮的糰子时把它还原 1 价
+ *   氮素术士（按 2 切换；按 1 切回剑士时触发登场技「蔷薇·断界」）
+ *     糰子身上可以挂一个氮原子（氧化数 -3 ~ +5）；氧化数每降 1 就打出一次固定的还原伤害
+ *     J：氧化弹（三连，每发 +1 价）  E：电子还原（电子云，立即还原 4 价并持续还原）
+ *     Q：全还原 —— 随机挂上 +5 / +4 / +3，再一口气还原到 -3
  */
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -20,7 +23,8 @@ import { Stickman, ACTIONS, HOME, retreatSpec, ultSpec, cageSpec, SWORD, SCYTHE,
 import { Garden, GARDEN_CENTER } from './garden.js';
 import { RoseFX, SlashFX, Sparks, ScreenShader, ROSE_TINTS, GroundFX, Shards, Jelly } from './fx.js';
 import { SFX } from './sfx.js';
-import { Witch, MoonBlades, Eclipse, PC_MOON } from './witch.js';
+import { Caster, OxBolts, ElectronField, PC_OX, PC_E } from './redox.js';
+import { SWORD_DMG, REDOX, OX_MIN, OX_MAX, OX_FORM, OX_COL, oxSign, skillsHTML } from './skills.js';
 import { Slime } from './slime.js';
 import { createPetalGeometry, createLeafGeometries, createBloomGeometries, getMaterials, mulberry32 } from '../roses/rose-vine.js';
 import { loadAsset } from './assets.js';
@@ -186,10 +190,11 @@ slash.sparks = sparks;
 const gfx = new GroundFX(scene);
 const shards = new Shards(scene);
 const jelly = new Jelly(scene);
-const witch = new Witch(scene, { home: HOME, target });
+// 第二位角色：氮素术士（代码里沿用 witch 这个名字：G.char === 'witch'、站姿 'witch'）
+const witch = new Caster(scene, { home: HOME, target });
 witch.visible = false;
-const moon = new MoonBlades(scene, sparks);
-const field = new Eclipse(scene, sparks);
+const bolts = new OxBolts(scene, sparks);
+const field = new ElectronField(scene, sparks);
 const minions = [];
 // 附魔：点亮「月下蔷薇」刀身上的发光茎纹（Awakening inlay），并让光点沿刀身升起
 const enchant = { level: 0, target: 0, inlay: [], blade: null };
@@ -205,7 +210,8 @@ const PC = {
   opal: ['#cdb8ff', '#ebe0ff', '#ffd6f0'],
   steel: ['#ffffff', '#d7e4ff', '#9fb4ff'],
   blood: ['#ff2a3d', '#d0102e', '#ff6b7a'],
-  moon: PC_MOON,
+  ox: PC_OX,
+  el: PC_E,
 };
 const rv = (k) => new V3(rr(-k, k), rr(-k, k), rr(-k, k));
 function bladePoint(u, J = stick.J) {
@@ -221,10 +227,10 @@ const G = {
   hits: 0, comboHitsT: -9, ready: false, paused: false, emitters: [], prevRoot: new V3(),
   // 新机制
   char: 'sword', switchCd: 0, scythe: false, sTimer: 0, sCd: 0, lastS: null, lastSEnd: -9, breath: 0, breathFlash: 0,
-  ent: null, entHit: [], iaiHit: [], warp: 0, warpOn: false, tremble: 0, fieldCd: 0, wCombo: 0, lastWEnd: -9,
+  ent: null, entHit: [], iaiHit: [], warp: 0, warpOn: false, tremble: 0, fieldCd: 0, wCombo: 0, lastWEnd: -9, rUltCd: 0, fieldTick: 0,
 };
-const E_DURATION = 20, E_CD = 4, ULT_CD = 14, DOMAIN_DUR = 18;
-const S_DURATION = 25, S_CD = 5, FIELD_DUR = 9, FIELD_R = 6.5, FIELD_CD = 10, MARK_DUR = 12, MARK_BONUS = 0.35, SWITCH_CD = 1.2, HOLD_T = 0.45;
+const E_DURATION = 20, E_CD = 4, ULT_CD = SWORD_DMG.ultCd, DOMAIN_DUR = SWORD_DMG.domainDur;
+const S_DURATION = SWORD_DMG.scytheDur, S_CD = SWORD_DMG.scytheCd, SWITCH_CD = 1.2, HOLD_T = 0.45;
 const MINION_BASE = [new V3(-4.9, 0, 1.5), new V3(4.9, 0, 1.3), new V3(-3.7, 0, -3.7), new V3(3.9, 0, -3.5)];
 const ENT_POS = new V3(0.55, 0, 3.45);
 const act = () => (G.char === 'witch' ? witch.st : stick);
@@ -295,10 +301,15 @@ function pressWitch(kind) {
     if (G.fieldCd > 0) return pulse('#btnE');
     if (busy && !canCancel) return queue('e');
     playW('wE');
-    G.fieldCd = FIELD_CD;
+    G.fieldCd = REDOX.eCd;
   } else if (kind === 'ult') {
-    pulse('#btnQ');
-    toast('终结技属于蔷薇剑士 · 按 1 换人');
+    // 全还原
+    if (G.rUltCd > 0) return pulse('#btnQ');
+    if (busy && !canCancel) return queue('ult');
+    G.rUltCd = REDOX.ultCd;
+    G.locked = true;
+    G.queue = null;
+    playW('wQ');
   }
 }
 // 长按 J：蔷薇之息满时，按住超过 HOLD_T 秒释放拔刀；短按仍是普攻
@@ -456,29 +467,115 @@ function hitPointOn(e, from = act().pose.root) {
   const c = ePos(e);
   return c.addScaledVector(from.clone().sub(c).setY(0).normalize(), e.radius * 0.75);
 }
-/** 伤害：opts.enemy 指定目标（默认主糰子）。剑士打到带月蚀印记的目标会追加伤害（紫色数字） */
+/** 伤害：opts.enemy 指定目标（默认主糰子）；opts.fixed 为固定伤害（不浮动）。
+ *  被动「还原剂」：剑士命中挂着氮的糰子时，顺带把它还原 1 价（见 reduceOx） */
 function dealDamage(dmg, kind, power, opts = {}) {
   const e = opts.enemy || slime;
   if (!e.alive) return;
-  const real = Math.round(dmg * rr(0.93, 1.07));
+  const real = opts.fixed ? dmg : Math.round(dmg * rr(0.93, 1.07));
   const from = opts.from || act().pose.root;
   const dir = ePos(e).sub(from).setY(0).normalize();
-  const marked = e.mark > 0 && G.char === 'sword' && !opts.noMark;
-  const extra = marked ? Math.round(real * MARK_BONUS) : 0;
-  const res = e.hit(real + extra, power, dir, opts);
+  const res = e.hit(real, power, dir, opts);
   const p = opts.at || (e === slime ? hitPoint() : hitPointOn(e));
-  showDamage(real, kind, p);
+  if (!opts.noNum) showDamage(real, kind, p, opts.jit);
   impact(e, opts.contact || hitPointOn(e, from), opts.knock || dir, power, kind, opts);
-  if (extra) {
-    showDamage(extra, 'mk', p.clone().add(new V3(0.45, 0.55, 0)));
-    sparks.burst(p, 16, { speed: [2, 5], colors: PC.moon, i: 4, size: [0.03, 0.05], life: [0.3, 0.5], stretch: 0.03, drag: 3 });
+  if (G.char === 'sword' && !opts.noRedox && res !== 'dead' && e.ox !== null && e.ox > OX_MIN && G.time - (e.oxSwordT ?? -9) >= REDOX.swordCd) {
+    e.oxSwordT = G.time;
+    after(0.06, () => reduceOx(e, { from: p }));
   }
   G.hits = G.real - G.comboHitsT < 2.2 ? G.hits + 1 : 1;
   G.comboHitsT = G.real;
   if (res === 'dead') killMinion(e);
   else if (res) {
+    e.ox = null;
     if (!opts.groundBloom) after(0.5, () => slime.play('Hop'));
     toast('莓莓糰子恢复了元气');
+  }
+}
+/* ---------------- 氧化还原：糰子身上的氮 ---------------- */
+// e.ox：氮的氧化数（-3 ~ +5，null = 没挂氮）。升高（氧化）不直接造成伤害；每降 1 价（还原）打出一次固定伤害
+function oxidize(e, n = 1) {
+  if (!e.alive) return;
+  const was = e.ox;
+  e.ox = Math.min(OX_MAX, (e.ox ?? 0) + (was === null ? 0 : n));
+  if (was === null) oxTagFx(e, 0);
+  else if (e.ox !== was) oxTagFx(e, 1);
+  e.oxFlash = 1;
+}
+/** 还原 1 价：一次固定伤害（不浮动、不再触发剑士的还原），电子汇进糰子 */
+function reduceOx(e, o = {}) {
+  if (!e.alive || e.ox === null || e.ox <= OX_MIN) return false;
+  e.ox--;
+  e.oxFlash = 1;
+  oxTagFx(e, -1);
+  const c = ePos(e);
+  sparks.converge(c, o.big ? 26 : 14, { r: [0.8, 1.9], colors: PC.el, i: 4.2, size: 0.05, life: 0.35, k: 30, swirl: 1.5 });
+  sparks.burst(c, o.big ? 30 : 16, { speed: [2, 6], colors: PC.el, i: 4.2, size: [0.03, 0.05], life: [0.2, 0.4], stretch: 0.03, drag: 3 });
+  // 连续还原（E / Q）时不再每价各弹一个数字，而是同一个数字「×2、×3…」往上跳，每跳一次弹一下
+  const chain = o.step !== undefined, at = tagPos(e).add(new V3(0, e.minion ? 0.42 : 0.55, 0));
+  dealDamage(REDOX.reduceDmg, 'rd', o.big ? 0.5 : 0.35, { enemy: e, fixed: true, noRedox: true, light: true, stop: o.stop ?? 0.012, cutDir: false, at, jit: 0.3, noNum: chain, from: o.from });
+  if (chain) chainNum(e, o.step + 1, at);
+  SFX.zap(e.ox);
+  return true;
+}
+function chainNum(e, k, at) {
+  let f = e.rdChain;
+  if (k === 1 || !f || !floaters.includes(f)) {
+    showDamage(REDOX.reduceDmg, 'rd', at, 0);
+    f = e.rdChain = floaters[floaters.length - 1];
+  }
+  f.el.innerHTML = `${REDOX.reduceDmg.toLocaleString('en-US')}<small> ×${k}</small>`;
+  f.t = 0;
+  f.pos.copy(at);
+}
+/** 一道电子流：从 from 弯向 to */
+function electronBeam(from, to, n = 34) {
+  const mid = from.clone().lerp(to, 0.5).add(new V3(0, 1.2, 0));
+  sparks.stream((u) => from.clone().multiplyScalar((1 - u) * (1 - u)).addScaledVector(mid, 2 * u * (1 - u)).addScaledVector(to, u * u), n, { speed: [2.6, 3.4], colors: PC.el, i: 4.4, size: 0.055, spreadT: 0.25, life: 0.5, jitter: 0.05 });
+}
+function tagPos(e) {
+  return e.group.position.clone().add(new V3(0, e.height * e.group.scale.y + (e.minion ? 0.45 : 0.6), 0));
+}
+// 头顶的价态牌：大字是氧化数，小字是对应的物质
+function addOxTag(e) {
+  const el = document.createElement('div');
+  el.className = 'oxtag' + (e.minion ? ' sm' : '');
+  el.innerHTML = '<div class="ox-in"><b></b><i></i></div>';
+  el.hidden = true;
+  dmgLayer.appendChild(el);
+  e.oxTag = { el, inner: el.firstChild, b: el.firstChild.children[0], i: el.firstChild.children[1], shown: undefined, fx: 0, fxN: 0, fxDone: 0 };
+}
+/** kind：-1 还原、1 氧化、0 刚挂上、2 终结技挂上 */
+function oxTagFx(e, kind) {
+  if (!e.oxTag) return;
+  e.oxTag.fx = kind;
+  e.oxTag.fxN++;
+}
+function updateOxTags() {
+  for (const e of [slime, ...minions]) {
+    const T = e.oxTag;
+    if (!T) continue;
+    const show = e.alive && e.ox !== null;
+    T.el.hidden = !show;
+    if (!show) {
+      T.shown = undefined;
+      continue;
+    }
+    if (T.shown !== e.ox) {
+      T.shown = e.ox;
+      T.b.textContent = oxSign(e.ox);
+      T.i.textContent = OX_FORM[e.ox][0];
+      T.el.style.setProperty('--c', OX_COL[e.ox]);
+    }
+    if (T.fxN !== T.fxDone) {
+      T.fxDone = T.fxN;
+      T.inner.classList.remove('up', 'down', 'set');
+      void T.inner.offsetWidth;
+      T.inner.classList.add(T.fx < 0 ? 'down' : T.fx === 2 ? 'set' : 'up');
+    }
+    pv.copy(tagPos(e)).project(camera);
+    T.el.style.visibility = pv.z > 1 ? 'hidden' : '';
+    T.el.style.transform = `translate(${((pv.x * 0.5 + 0.5) * innerWidth).toFixed(1)}px,${((-pv.y * 0.5 + 0.5) * innerHeight).toFixed(1)}px)`;
   }
 }
 /* ---------------- 打击感 ---------------- */
@@ -488,7 +585,8 @@ const KICK = { p: new V3(), v: new V3(), fov: 0, fovV: 0 };
 function impact(e, p, dir, power, kind, opts = {}) {
   if (opts.quiet) return;
   const k = clamp(power, 0.2, 2.2), crit = kind === 'crit';
-  const light = opts.light || kind === 'm';
+  const light = opts.light || kind === 'm' || kind === 'ox' || kind === 'rd' || kind === 'el';
+  const blade = !['m', 'ox', 'rd', 'el'].includes(kind);
   let stop = light ? 0.02 + 0.02 * k : 0.05 + 0.045 * k + (crit ? 0.035 : 0);
   if (opts.stop !== undefined) stop = opts.stop;
   if (stop > 0) {
@@ -503,19 +601,19 @@ function impact(e, p, dir, power, kind, opts = {}) {
   // 果冻顺着刃口方向、朝攻击者这一侧喷出来（往身体里喷会被挡住）
   const sd = cd.clone().setY(0).normalize().multiplyScalar(0.8).addScaledVector(d, -0.65);
   jelly.splash(p, sd.lengthSq() > 1e-4 ? sd : d.clone().negate(), k, { scale: (e.minion ? 0.7 : 1) * (light ? 0.5 : 1), size: e.minion ? 0.8 : 1 });
-  if (kind !== 'm' && opts.cutDir !== false) {
+  if (blade && opts.cutDir !== false) {
     slash.cut(p, cd, camera.position, { len: (e.minion ? 1.7 : 2.8) * (0.75 + 0.3 * k), width: 0.11 + 0.05 * k, k: crit ? 1.3 : 1 });
   }
   KICK.v.addScaledVector(d, (light ? 0.7 : 2.2) * k);
   KICK.v.y -= (light ? 0.3 : 1.0) * k;
   KICK.fovV -= (light ? 8 : 26) * k;
-  SFX.hit(k * (light ? 0.6 : 1), { blade: kind !== 'm', moon: kind === 'm' });
+  SFX.hit(k * (light ? 0.6 : 1), { blade, moon: kind === 'm' });
   if (crit && k >= 1.2) SFX.heavy(0.5 + 0.35 * k);
 }
 /* ---------------- 小糰子 ---------------- */
 function killMinion(m) {
   m.deadT = 0;
-  m.mark = 0;
+  m.ox = null;
   const c = ePos(m);
   sparks.burst(c, 90, { speed: [3, 10], colors: PC.blood.concat(PC.hot, PC.rose), i: 4, size: [0.03, 0.07], life: [0.4, 0.9], stretch: 0.03, drag: 2.2 });
   for (let i = 0; i < 50; i++) rose.emitPetal(c.clone().add(rv(0.5)), rv(4).add(new V3(0, 3, 0)), { life: rr(1.2, 2.2), drag: 1.4 });
@@ -546,7 +644,7 @@ function updateMinions(dt) {
       const u = Math.min(1, m.spawnT / 0.45), c1 = 2.2;
       m.group.scale.setScalar(Math.max(0.001, 1 + (c1 + 1) * (u - 1) ** 3 + c1 * (u - 1) ** 2));
     } else m.group.scale.setScalar(1);
-    // 月蚀领域：吸向中心（贴着主糰子围成一圈）
+    // 电子云：吸向中心（贴着主糰子围成一圈）
     if (field.contains(m.home, m.radius)) {
       const slotR = slime.radius + m.radius + 0.12;
       const d = m.home.clone().setY(0).sub(anchor);
@@ -558,9 +656,8 @@ function updateMinions(dt) {
         m.home.addScaledVector(mv, step);
         m.tilt.vx += mv.z * 6 * dt;
         m.tilt.vz -= mv.x * 6 * dt;
-        if (rnd() < dt * 40) sparks.emit(ePos(m).add(rv(m.radius)), mv.clone().multiplyScalar(rr(3, 6)), { color: pick(PC.moon), i: 3.5, size: 0.04, life: rr(0.3, 0.5), stretch: 0.04, drag: 1 });
+        if (rnd() < dt * 40) sparks.emit(ePos(m).add(rv(m.radius)), mv.clone().multiplyScalar(rr(3, 6)), { color: pick(PC.el), i: 3.5, size: 0.04, life: rr(0.3, 0.5), stretch: 0.04, drag: 1 });
       }
-      m.mark = Math.max(m.mark, MARK_DUR);
       m.returnT = 3.5;
     } else if ((m.returnT = Math.max(0, (m.returnT || 0) - dt)) <= 0) {
       const to = m.base.clone().sub(m.home).setY(0), d = to.length();
@@ -590,43 +687,19 @@ function updateMinions(dt) {
         } else (a.minion ? a : b).home.addScaledVector(d, a.minion ? -1 : 1);
       }
     }
-  if (field.active) for (const e of enemies()) if (field.contains(e.home, e.radius)) e.mark = Math.max(e.mark, MARK_DUR);
-  for (const e of [slime, ...minions]) {
-    const s = e.markS;
-    if (!s) continue;
-    s.visible = e.alive && e.mark > 0 && (e.minion ? 1 : 1) > 0;
-    if (!s.visible) continue;
-    s.position.copy(e.group.position).add(new V3(0, e.height * e.group.scale.y + 0.55, 0));
-    s.scale.setScalar((e.minion ? 0.6 : 0.95) * (1 + 0.08 * Math.sin(G.real * 6)));
-    s.material.opacity = Math.min(1, e.mark);
-  }
-}
-function markTexture() {
-  const c = document.createElement('canvas');
-  c.width = c.height = 128;
-  const g = c.getContext('2d');
-  g.shadowColor = '#b46bff';
-  g.shadowBlur = 18;
-  g.strokeStyle = '#e3ccff';
-  g.lineWidth = 5;
-  g.beginPath();
-  g.arc(64, 64, 40, 0, Math.PI * 2);
-  g.stroke();
-  g.fillStyle = '#f0e4ff';
-  g.beginPath();
-  g.arc(64, 64, 28, Math.PI * 0.5, Math.PI * 1.5, false);
-  g.arc(52, 64, 22, Math.PI * 1.5, Math.PI * 0.5, true);
-  g.fill();
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
-const MARK_TEX = markTexture();
-function addMarkSprite(e) {
-  e.markS = new THREE.Sprite(new THREE.SpriteMaterial({ map: MARK_TEX, color: new THREE.Color(1.6, 1.3, 2.2), transparent: true, depthWrite: false }));
-  e.markS.visible = false;
-  e.markS.renderOrder = 9;
-  scene.add(e.markS);
+  // 电子云：每隔 fieldTick 秒，从上空的原子落下电子，把范围内的氮还原 1 价
+  if (field.active && !field.closing && witch.current !== 'wQ') {
+    G.fieldTick += dt;
+    if (G.fieldTick >= REDOX.fieldTick) {
+      G.fieldTick -= REDOX.fieldTick;
+      const top = field.top;
+      for (const e of enemies())
+        if (field.contains(e.home, e.radius) && e.ox !== null && e.ox > OX_MIN) {
+          electronBeam(top, ePos(e), 24);
+          after(0.14, () => reduceOx(e, { from: top }));
+        }
+    }
+  } else G.fieldTick = 0;
 }
 /** 范围判定：center 周围 reach（按敌人表面算） */
 function inRadius(center, reach) {
@@ -786,7 +859,7 @@ function engraveCross(which) {
     return [d * Math.cos(a), d * Math.sin(a)];
   });
   // 第一笔在 s1 的 0.62 秒落下、第二笔在 s2 的 0.40 秒落下，0.26 秒划完全长
-  roseStroke(points, which === 1 ? 0.62 : 0.4, 0.26, 0.14, false, { dmg: which === 1 ? 4280 : 7240, power: which === 1 ? 0.95 : 1.15 });
+  roseStroke(points, which === 1 ? 0.62 : 0.4, 0.26, 0.14, false, { dmg: which === 1 ? SWORD_DMG.scythe.s1 : SWORD_DMG.scythe.s2, power: which === 1 ? 0.95 : 1.15 });
 }
 function petalRadius(angle) {
   return 0.69 + 0.31 * Math.pow(0.5 + 0.5 * Math.cos(5 * angle), 0.74);
@@ -804,7 +877,7 @@ function etchFlower() {
     const a = Math.PI / 5 + (2 * Math.PI * i) / 320, r = art.radius * petalRadius(a);
     return [Math.cos(a) * r, Math.sin(a) * r];
   });
-  roseStroke(points, 0.5, 1.0, 0.105, true, { prof: 'beats', dmg: 1680, power: 0.5 });
+  roseStroke(points, 0.5, 1.0, 0.105, true, { prof: 'beats', dmg: SWORD_DMG.scythe.beat, power: 0.5 });
 }
 function openRose() {
   const art = roseArt;
@@ -859,7 +932,7 @@ function detonateRose(art) {
   }
   gfx.puff(center.clone().setY(0.6), { size: 6, life: 1.5, opacity: 0.5 });
   gfx.debris(center, 46, { speed: [4, 12], up: [5, 12], size: [0.06, 0.22], r0: r * 0.45 });
-  for (const enemy of inRadius(center, r)) dealDamage(18880, 'crit', 1.7, { enemy, groundBloom: true, lift: 1, stop: 0.17, from: center.clone().setY(0), cutDir: false });
+  for (const enemy of inRadius(center, r)) dealDamage(SWORD_DMG.scythe.bloom, 'crit', 1.7, { enemy, groundBloom: true, lift: 1, stop: 0.17, from: center.clone().setY(0), cutDir: false });
   G.shake = Math.max(G.shake, 0.45);
   G.fxv.flash = Math.max(G.fxv.flash || 0, 0.24);
   slowmo(0.28, 0.5);
@@ -940,7 +1013,7 @@ function petalBeat(path, k, at) {
   gfx.debris(at, 14, { speed: [2, 6], up: [3, 7], size: [0.04, 0.13], r0: 0.4 });
   sparks.burst(at.clone().setY(0.1), 50, { dir: new V3(0, 1, 0), spread: 0.9, speed: [3, 10], colors: PC.gold.concat(PC.rose, PC.hot), i: 4.6, size: [0.03, 0.06], life: [0.2, 0.5], stretch: 0.045, drag: 3, g: 4 });
   slash.ring(at, 2.3, '#ff9ab4', 0.3);
-  for (const e of inRadius(center, art.radius)) dealDamage(last ? path.dmg * 2 : path.dmg, 's', last ? 0.95 : 0.5, { enemy: e, from: at, light: !last, cutDir: false });
+  for (const e of inRadius(center, art.radius)) dealDamage(last ? SWORD_DMG.scythe.beatLast : path.dmg, 's', last ? 0.95 : 0.5, { enemy: e, from: at, light: !last, cutDir: false });
   G.shake = Math.max(G.shake, last ? 0.22 : 0.13);
   KICK.v.y -= last ? 1.8 : 1;
   KICK.fovV -= last ? 16 : 8;
@@ -1249,7 +1322,7 @@ function onEvent(ev) {
       const center = ePos(slime);
       dealDamage(ev.dmg, 'crit', 1.1, { at: center, groundBloom: true });
       after(0.42, () => {
-        dealDamage(Math.round(ev.dmg * 0.42), 'crit', 0.85, { at: ePos(slime), groundBloom: true });
+        dealDamage(Math.round(ev.dmg * SWORD_DMG.ultFollow), 'crit', 0.85, { at: ePos(slime), groundBloom: true });
         slime.setBound(false);
         G.fxv.flash = 0.14;
         G.shake = 0.22;
@@ -1318,7 +1391,7 @@ function onEvent(ev) {
           if (!G.cageGrp) return;
           const end = rose.cageSpear(grp, nd);
           after(0.12, () => {
-            dealDamage(Math.round(rr(2600, 4200)), 'e', 0.25, { at: end.clone().add(new V3(0, 0.3, 0)), light: true, stop: k % 3 ? 0.012 : 0.03, contact: end.clone(), knock: end.clone().sub(ePos(slime)).setY(0).negate() });
+            dealDamage(Math.round(rr(...SWORD_DMG.cageSpear)), 'e', 0.25, { at: end.clone().add(new V3(0, 0.3, 0)), light: true, stop: k % 3 ? 0.012 : 0.03, contact: end.clone(), knock: end.clone().sub(ePos(slime)).setY(0).negate() });
             sparks.burst(end, 16, { speed: [2, 6], colors: PC.hot.concat(PC.rose), i: 4, size: [0.03, 0.06], life: [0.2, 0.4], stretch: 0.03, drag: 3 });
             G.shake = Math.max(G.shake, 0.1);
           });
@@ -1329,7 +1402,7 @@ function onEvent(ev) {
     case 'cageFinal': {
       const grp = G.cageGrp;
       const sc = slime.center.clone().add(slime.group.position);
-      dealDamage(88888, 'crit', 1.3, { at: sc.clone().add(new V3(0, 1.4, 0)) });
+      dealDamage(SWORD_DMG.cageFinal, 'crit', 1.3, { at: sc.clone().add(new V3(0, 1.4, 0)) });
       if (grp) rose.scatter(grp, new V3(0.3, 1.6, 0.4));
       G.cageGrp = null;
       sparks.burst(sc, 200, { speed: [3, 12], colors: PC.hot.concat(PC.rose, PC.gold), i: 4, size: [0.03, 0.08], life: [0.5, 1.1], stretch: 0.03, drag: 1.8 });
@@ -1444,7 +1517,7 @@ function onEvent(ev) {
       break;
     }
     case 'stage':
-      addBreath(0.125);
+      addBreath(SWORD_DMG.breathPerStage);
       break;
     case 'hopBack': {
       SFX.land(0.6);
@@ -1498,7 +1571,7 @@ function onEvent(ev) {
       sparks.burst(mid, 120, { speed: [3, 10], colors: PC.blood.concat(PC.hot), i: 4.5, size: [0.04, 0.08], life: [0.4, 0.8], stretch: 0.03, drag: 2.4 });
       sparks.ring(mid, 70, { normal: J2.blade, speed: [6, 9], colors: PC.blood, i: 4, size: 0.06, life: [0.3, 0.5] });
       G.shake = Math.max(G.shake, 0.3);
-      addBreath(0.125);
+      addBreath(SWORD_DMG.breathPerStage);
       break;
     }
     case 'slamGo':
@@ -1613,7 +1686,7 @@ function onEvent(ev) {
       slash.ring(stick.pose.root, 10, '#ff5c86', 0.7);
       dealDamage(ev.dmg, 'crit', ev.power, { at: slime.center.clone().add(new V3(0, 0.9, 0)) });
       G.iaiHit = inRadius(stick.pose.root, 11).filter((e) => e.minion);
-      for (const m of G.iaiHit) dealDamage(38000, 'crit', 1.2, { enemy: m });
+      for (const m of G.iaiHit) dealDamage(SWORD_DMG.iaiMinion, 'crit', 1.2, { enemy: m });
       G.hitstop = Math.max(G.hitstop, 0.16);
       G.shake = 0.55;
       slowmo(0.32, 1.1);
@@ -1647,7 +1720,7 @@ function onEvent(ev) {
         after(k * 0.05, () => {
           if (!e.alive) return;
           const c = ePos(e), s = e.minion ? 0.55 : 1;
-          dealDamage(e.minion ? 26666 : 66666, 'crit', 1.3, { enemy: e, noMark: false, at: c.clone().add(new V3(0, 0.9 * s, 0)) });
+          dealDamage(e.minion ? SWORD_DMG.entrance[1] : SWORD_DMG.entrance[0], 'crit', 1.3, { enemy: e, noMark: false, at: c.clone().add(new V3(0, 0.9 * s, 0)) });
           const cf = camera.getWorldDirection(new V3()).negate();
           const a = rnd() * Math.PI;
           const U = new V3(Math.cos(a), Math.sin(a), 0).applyQuaternion(camera.quaternion);
@@ -1669,61 +1742,130 @@ function onEvent(ev) {
   }
 }
 
-/* ---------------- 月蚀魔女的事件 ---------------- */
+/* ---------------- 氮素术士的事件 ---------------- */
 function onWitchEvent(ev) {
   const w = witch.st;
   switch (ev.type) {
-    case 'moon': {
-      witch.pulse(ev.n === 3 ? 1.4 : 1);
+    case 'bolt': {
+      // 普攻：氧原子弹，每发命中把目标的氮 +1 价
+      const n = ev.n;
+      witch.pulse(n === 3 ? 1.4 : 1, 1);
       const from = witch.ringCenter.clone();
       const list = enemies().sort((a, b) => a.group.position.distanceTo(w.pose.root) - a.radius - (b.group.position.distanceTo(w.pose.root) - b.radius));
-      const dmg = [1150, 1020, 1480][ev.n - 1];
-      for (let i = 0; i < ev.n; i++) {
+      const dmg = REDOX.bolt[n - 1];
+      for (let i = 0; i < REDOX.boltN[n - 1]; i++) {
         const e = list[i % list.length];
         const to = ePos(e).add(new V3(rr(-0.3, 0.3), rr(-0.2, 0.4), 0));
-        const side = ev.n === 1 ? 0.15 : (i - (ev.n - 1) / 2) * 0.9;
-        moon.fire(from, to, {
-          side, roll: ev.n === 1 ? 0.25 : (i - 1) * 0.5 + 0.1, size: ev.n === 3 ? 1.25 : 1, speed: 26, delay: i * 0.05,
+        const side = n === 1 ? 0.15 : (i - (n - 1) / 2) * 0.9;
+        bolts.fire(from, to, {
+          side, size: n === 3 ? 1.25 : 1, speed: 26, delay: i * 0.05,
           onHit: (p) => {
             if (!e.alive) return;
-            dealDamage(dmg, 'm', 0.35, { enemy: e, at: p.clone().add(new V3(0, 0.4, 0)) });
-            slash.flash(p, 1.6, '#c38bff', 0.16, 1.8);
-            sparks.burst(p, 40, { speed: [3, 9], colors: PC.moon, i: 4.5, size: [0.03, 0.06], life: [0.25, 0.5], stretch: 0.035, drag: 3 });
-            sparks.ring(p, 22, { normal: p.clone().sub(from).normalize(), speed: [4, 7], colors: PC.moon, i: 3.5, size: 0.05, life: [0.2, 0.35] });
+            dealDamage(dmg, 'ox', 0.4, { enemy: e, at: p.clone().add(new V3(0, 0.4, 0)) });
+            oxidize(e, REDOX.boltOx);
+            slash.flash(p, 1.6, '#ff8a4a', 0.16, 1.8);
+            sparks.burst(p, 40, { speed: [3, 9], colors: PC.ox, i: 4.5, size: [0.03, 0.06], life: [0.25, 0.5], stretch: 0.035, drag: 3 });
+            sparks.ring(p, 22, { normal: p.clone().sub(from).normalize(), speed: [4, 7], colors: PC.ox, i: 3.5, size: 0.05, life: [0.2, 0.35] });
+            SFX.oxidize(n === 3 ? 1.3 : 1);
             G.shake = Math.max(G.shake, 0.08);
           },
         });
       }
-      sparks.burst(from, 30, { speed: [2, 5], colors: PC.moon, i: 4, size: [0.03, 0.05], life: [0.2, 0.4], drag: 3 });
+      sparks.burst(from, 30, { speed: [2, 5], colors: PC.ox, i: 4, size: [0.03, 0.05], life: [0.2, 0.4], drag: 3 });
       break;
     }
-    case 'eclipseCharge': {
-      witch.pulse(2);
+    case 'eCharge': {
+      witch.pulse(2, -1);
       G.emitters.push({
         until: G.time + 0.55,
-        fn: (dt) => sparks.converge(witch.ringCenter, Math.ceil(140 * dt), { r: [1.5, 3.5], colors: PC.moon, i: 4, size: 0.045, life: 0.6, k: 24, swirl: 2 }),
+        fn: (dt) => sparks.converge(witch.ringCenter, Math.ceil(140 * dt), { r: [1.5, 3.5], colors: PC.el, i: 4, size: 0.045, life: 0.6, k: 24, swirl: 2 }),
       });
       break;
     }
-    case 'eclipse': {
-      const c = slime.group.position.clone().setY(0);
-      field.start(c, FIELD_R, FIELD_DUR);
-      slash.ring(c, FIELD_R * 1.1, '#b46bff', 0.7);
-      sparks.ring(c.clone().setY(0.1), 160, { r0: 0.5, speed: [10, 16], colors: PC.moon, i: 3.6, size: 0.07, life: [0.5, 0.8], lift: 0.4 });
-      // 月轮射出一道光柱连上月蚀
+    case 'eField': {
+      // E：电子云。已挂氮的立即还原 4 价，没挂的挂上 N₂
+      const c = slime.group.position.clone().setY(0), R = REDOX.fieldR;
+      field.start(c, R, REDOX.fieldDur);
+      G.fieldTick = 0;
+      slash.ring(c, R * 1.1, '#5fe3ff', 0.7);
+      sparks.ring(c.clone().setY(0.1), 160, { r0: 0.5, speed: [10, 16], colors: PC.el, i: 3.6, size: 0.07, life: [0.5, 0.8], lift: 0.4 });
       const from = witch.ringCenter.clone(), top = c.clone().setY(5.4);
-      sparks.stream((u) => from.clone().lerp(top, u).add(new V3(0, Math.sin(u * Math.PI) * 1.5, 0)), 80, { speed: [1.8, 2.6], colors: PC.moon, i: 4.5, size: 0.06, spreadT: 0.25, life: 1, jitter: 0.06 });
+      sparks.stream((u) => from.clone().lerp(top, u).add(new V3(0, Math.sin(u * Math.PI) * 1.5, 0)), 80, { speed: [1.8, 2.6], colors: PC.el, i: 4.5, size: 0.06, spreadT: 0.25, life: 1, jitter: 0.06 });
       for (const e of enemies())
-        if (Math.hypot(e.group.position.x - c.x, e.group.position.z - c.z) - e.radius < FIELD_R) {
-          e.mark = MARK_DUR;
-          dealDamage(2400, 'm', 0.3, { enemy: e });
+        if (Math.hypot(e.group.position.x - c.x, e.group.position.z - c.z) - e.radius < R) {
+          const had = e.ox !== null;
+          dealDamage(REDOX.fieldDmg, 'el', 0.3, { enemy: e });
+          if (!had) {
+            oxidize(e, 0);
+            continue;
+          }
+          const steps = Math.min(REDOX.eReduce, e.ox - OX_MIN);
+          if (steps > 0) electronBeam(top, ePos(e));
+          for (let i = 0; i < steps; i++) after(0.18 + i * 0.1, () => reduceOx(e, { from: top, step: i }));
         }
-      toast('月蚀领域 · 月蚀印记');
+      toast('电子还原');
       G.shake = Math.max(G.shake, 0.3);
+      SFX.heavy(0.5);
+      break;
+    }
+    case 'oxCharge': {
+      // Q 起手：原子被橙红的光点包住，镜头拉到侧面
+      witch.pulse(2.4, 1);
+      G.emitters.push({
+        until: G.time + 0.5,
+        fn: (dt) => sparks.converge(witch.ringCenter, Math.ceil(170 * dt), { r: [1.5, 4], colors: PC.ox, i: 4.4, size: 0.05, life: 0.6, k: 24, swirl: 2 }),
+      });
+      startCine([{ t: 0.35, pos: [6.2, 3.4, 12.2], look: [0.2, 1.3, 1.8], fov: 50 }, { t: 2.1, pos: [5.6, 3.6, 11.6], look: [0.2, 1.3, 1.5], fov: 50 }], [2.1, 2.9]);
+      toast('全还原');
+      break;
+    }
+    case 'oxAll': {
+      // 先挂上：每只糰子随机挂上 +5 / +4 / +3（覆盖原来的价态）
+      const from = witch.ringCenter.clone();
+      for (const e of enemies()) {
+        const v = pick(REDOX.ultTop), c = ePos(e), mid = from.clone().lerp(c, 0.5).add(new V3(0, 1.4, 0));
+        sparks.stream((u) => from.clone().multiplyScalar((1 - u) * (1 - u)).addScaledVector(mid, 2 * u * (1 - u)).addScaledVector(c, u * u), 30, { speed: [3, 4], colors: PC.ox, i: 4.6, size: 0.06, spreadT: 0.2, life: 0.45, jitter: 0.05 });
+        after(0.14, () => {
+          if (!e.alive) return;
+          e.ox = v;
+          e.oxFlash = 1.5;
+          oxTagFx(e, 2);
+          sparks.burst(c, 46, { speed: [3, 9], colors: PC.ox, i: 4.6, size: [0.03, 0.06], life: [0.25, 0.5], stretch: 0.035, drag: 3 });
+          slash.flash(c, e.minion ? 1.6 : 2.4, '#ff7a3d', 0.2, 1.6);
+          e.punch(c.clone().sub(from).setY(0), 0.5);
+        });
+      }
+      G.shake = Math.max(G.shake, 0.18);
+      SFX.oxidize(1.6);
+      break;
+    }
+    case 'reduceAll': {
+      // 瞬间还原到 -3：每降 1 价一次固定伤害，最后报出这只糰子的总量
+      witch.pulse(3, -1);
+      const from = witch.ringCenter.clone();
+      slash.ring(w.pose.root.clone().setY(0.05), 6, '#5fe3ff', 0.5);
+      sparks.ring(w.pose.root.clone().setY(0.1), 90, { speed: [8, 13], colors: PC.el, i: 3.8, size: 0.06, life: [0.4, 0.7], lift: 0.4 });
+      for (const e of enemies()) {
+        if (e.ox === null) continue;
+        const n = e.ox - OX_MIN;
+        electronBeam(from, ePos(e), 50);
+        for (let i = 0; i < n; i++) after(0.12 + i * 0.07, () => reduceOx(e, { from, big: true, step: i, stop: i === n - 1 ? 0.07 : 0.01 }));
+        after(0.2 + n * 0.07, () => {
+          if (!e.alive) return;
+          showDamage(n * REDOX.reduceDmg, 'rdT', tagPos(e).add(new V3(0, e.minion ? 0.85 : 1.0, 0)), 0);
+          sparks.burst(ePos(e), 70, { speed: [3, 10], colors: PC.el.concat(PC.hot), i: 4.6, size: [0.03, 0.07], life: [0.3, 0.6], stretch: 0.04, drag: 2.6 });
+          slash.ring(e.group.position.clone().setY(0.05), e.radius * 2, '#9ff0ff', 0.35);
+        });
+      }
+      G.shake = Math.max(G.shake, 0.3);
+      KICK.v.y -= 1.5;
+      KICK.fovV -= 14;
+      SFX.heavy(0.8);
       break;
     }
     case 'end': {
       if (['w1', 'w2', 'w3'].includes(w.current)) G.lastWEnd = G.time;
+      if (w.current === 'wQ') G.locked = false;
       if (G.queue && G.real - G.queueT < 1.0) runQueue();
       else G.queue = null;
       break;
@@ -1805,7 +1947,7 @@ function switchTo(c) {
   hold.down = false;
   G.queue = null;
   if (c === 'witch') {
-    // 剑士化作花瓣离场，魔女在月光里出现
+    // 剑士化作花瓣离场，术士在一圈电子里出现
     const p = stick.J.chest.clone();
     endScythe();
     for (let i = 0; i < 50; i++) rose.emitPetal(p.clone().add(rv(0.6)), rv(2.5).add(new V3(0, 2, 0)), { life: rr(1, 2), drag: 1.4 });
@@ -1816,11 +1958,11 @@ function switchTo(c) {
     witch.st.teleport(HOME.clone(), faceYaw(HOME, target), 'witch');
     witch.visible = true;
     playW('wIn');
-    slash.ring(HOME, 3.5, '#b46bff', 0.5);
-    sparks.ring(HOME.clone().setY(0.08), 70, { speed: [5, 8], colors: PC.moon, i: 4, size: 0.06, life: [0.4, 0.7], lift: 0.6 });
-    sparks.burst(HOME.clone().setY(1.5), 60, { speed: [1, 4], colors: PC.moon, i: 4, size: [0.03, 0.06], life: [0.5, 1.0], drag: 1.5 });
+    slash.ring(HOME, 3.5, '#5fa8ff', 0.5);
+    sparks.ring(HOME.clone().setY(0.08), 70, { speed: [5, 8], colors: PC.el, i: 4, size: 0.06, life: [0.4, 0.7], lift: 0.6 });
+    sparks.burst(HOME.clone().setY(1.5), 60, { speed: [1, 4], colors: PC.el, i: 4, size: [0.03, 0.06], life: [0.5, 1.0], drag: 1.5 });
     G.switchCd = SWITCH_CD;
-    toast('月蚀魔女');
+    toast('氮素术士 · 氧化还原');
   } else startEntrance();
 }
 
@@ -1837,8 +1979,8 @@ function startEntrance() {
   G.queue = null;
   G.switchCd = SWITCH_CD;
   G.entHit = [];
-  // 魔女身形一闪而逝
-  sparks.burst(witch.st.J.chest, 60, { speed: [1, 4], colors: PC.moon, i: 4, size: [0.03, 0.06], life: [0.4, 0.8], drag: 2 });
+  // 术士身形一闪而逝
+  sparks.burst(witch.st.J.chest, 60, { speed: [1, 4], colors: PC.el, i: 4, size: [0.03, 0.06], life: [0.4, 0.8], drag: 2 });
   witch.visible = false;
   witch.st.clip = null;
   G.char = 'sword';
@@ -1898,7 +2040,7 @@ function updateEntrance() {
     list.forEach((e, k) => {
       const c = ePos(e), s = e.minion ? 0.55 : 1;
       after(0.02 + k * 0.035, () => {
-        dealDamage(e.minion ? 12888 : 28888, 'crit', 1.0, { enemy: e, at: c.clone().add(new V3(0, 0.8 * s, 0)), from: c.clone().addScaledVector(cf, 3) });
+        dealDamage(e.minion ? SWORD_DMG.entClick[1] : SWORD_DMG.entClick[0], 'crit', 1.0, { enemy: e, at: c.clone().add(new V3(0, 0.8 * s, 0)), from: c.clone().addScaledVector(cf, 3) });
         sparks.burst(c, Math.round(90 * s), { speed: [4, 13], colors: PC.blood.concat(PC.hot), i: 4.5, size: [0.03, 0.07], life: [0.3, 0.7], stretch: 0.035, drag: 2.4 });
         for (let i = 0; i < 26 * s; i++) rose.emitPetal(c.clone().add(rv(0.5)), camR.clone().multiplyScalar(rr(2, 6)).add(rv(2)).add(new V3(0, 1.5, 0)), { life: rr(1.2, 2.2), drag: 1.3 });
         e.setBound(true);
@@ -2168,12 +2310,13 @@ function updateCamera(rdt) {
 /* ---------------- 伤害数字 / 界面 ---------------- */
 const dmgLayer = $('#dmg');
 const floaters = [];
-function showDamage(n, kind, pos) {
+function showDamage(n, kind, pos, jit = 0.4) {
   const el = document.createElement('div');
   el.className = 'num ' + kind;
   el.textContent = n.toLocaleString('en-US');
   dmgLayer.appendChild(el);
-  floaters.push({ el, kind, pos: pos.clone().add(new V3(rr(-0.4, 0.4), 0, 0)), t: 0, life: kind === 'crit' ? 1.6 : 1.0, vy: kind === 'crit' ? 0.6 : 1.1 });
+  const big = kind === 'crit' || kind === 'rdT';
+  floaters.push({ el, kind, pos: pos.clone().add(new V3(rr(-jit, jit), 0, 0)), t: 0, life: big ? 1.6 : 1.0, vy: big ? 0.6 : kind === 'rd' ? 0.7 : 1.1 });
 }
 function toast(msg) {
   const el = $('#toast');
@@ -2211,23 +2354,26 @@ function updateUI(rdt) {
   const W = G.char === 'witch';
   const domainLeft = G.domainEnd !== null ? Math.max(0, G.domainEnd - G.time) : 0;
   const domainOn = (!!(garden && (garden.grown || garden.busy)) && !G.domainSpent) || G.caging;
-  btnQ.style.setProperty('--cd', domainOn ? 1 - domainLeft / DOMAIN_DUR : G.ultCd / ULT_CD);
+  // Q：剑士 = 蔷薇庭园；术士 = 全还原
+  btnQ.style.setProperty('--cd', W ? G.rUltCd / REDOX.ultCd : domainOn ? 1 - domainLeft / DOMAIN_DUR : G.ultCd / ULT_CD);
   btnQ.classList.toggle('on', !W && (G.ult || domainOn));
-  btnQ.classList.toggle('off', W);
-  $('#cdQ').textContent = W ? '' : domainOn && domainLeft > 0 ? domainLeft.toFixed(0) : G.ultCd > 0 ? G.ultCd.toFixed(1) : '';
-  // E：剑士 = 蔷薇之镰；魔女 = 月蚀领域
-  const eCd = W ? G.fieldCd : G.scythe ? 0 : G.sCd, eMax = W ? FIELD_CD : S_CD;
+  btnQ.classList.toggle('nitro', W);
+  $('#cdQ').textContent = W ? (G.rUltCd > 0 ? G.rUltCd.toFixed(1) : '') : domainOn && domainLeft > 0 ? domainLeft.toFixed(0) : G.ultCd > 0 ? G.ultCd.toFixed(1) : '';
+  setText('#bigQ', W ? '还' : '庭');
+  btnQ.setAttribute('aria-label', W ? '终结技 全还原' : '终结技 蔷薇庭园');
+  // E：剑士 = 蔷薇之镰；术士 = 电子还原
+  const eCd = W ? G.fieldCd : G.scythe ? 0 : G.sCd, eMax = W ? REDOX.eCd : S_CD;
   btnE.style.setProperty('--cd', eCd / eMax);
   btnE.classList.toggle('on', !W && G.scythe);
-  btnE.classList.toggle('moon', W);
+  btnE.classList.toggle('nitro', W);
   $('#cdE').textContent = eCd > 0 ? eCd.toFixed(1) : '';
-  setText('#bigE', W ? '蚀' : '镰');
-  btnE.setAttribute('aria-label', W ? 'E 技能 月蚀领域' : 'E 技能 蔷薇之镰');
-  setText('#bigA', W ? '月' : G.scythe ? '镰' : '斩');
-  btnA.classList.toggle('moon', W);
+  setText('#bigE', W ? '电' : '镰');
+  btnE.setAttribute('aria-label', W ? 'E 技能 电子还原' : 'E 技能 蔷薇之镰');
+  setText('#bigA', W ? '氧' : G.scythe ? '镰' : '斩');
+  btnA.classList.toggle('nitro', W);
   btnA.classList.toggle('rose', !W && (G.scythe || G.breath >= 1));
   btnA.style.setProperty('--hold', hold.down && !hold.fired ? clamp((G.real - hold.t0) / HOLD_T, 0, 1) : 0);
-  setText('#kA', W ? '月刃 · J' : G.breath >= 1 ? '长按 J 拔刀' : '普攻 · J');
+  setText('#kA', W ? '氧化弹 · J' : G.breath >= 1 ? '长按 J 拔刀' : '普攻 · J');
   // 队伍
   $('#mem1').classList.toggle('on', !W);
   $('#mem2').classList.toggle('on', W);
@@ -2256,10 +2402,11 @@ function updateUI(rdt) {
     $('#bannerText').textContent = stageName ? `蔷薇之镰 · ${stageName}` : `蔷薇之镰 · 剩余 ${Math.ceil(Math.max(0, G.sTimer))} 秒`;
     $('#bannerBar').style.width = `${(Math.max(0, G.sTimer) / S_DURATION) * 100}%`;
   } else if (fieldOn) {
-    $('#bannerText').textContent = `月蚀领域 · 剩余 ${Math.ceil(field.remain)} 秒`;
-    $('#bannerBar').style.width = `${(field.remain / FIELD_DUR) * 100}%`;
+    $('#bannerText').textContent = `电子云 · 剩余 ${Math.ceil(field.remain)} 秒`;
+    $('#bannerBar').style.width = `${(field.remain / REDOX.fieldDur) * 100}%`;
   }
-  $('#banner').classList.toggle('moon', fieldOn && !G.scythe && !G.ult && G.domainEnd === null);
+  $('#banner').classList.toggle('nitro', fieldOn && !G.scythe && !G.ult && G.domainEnd === null);
+  updateOxTags();
   const combo = $('#combo');
   const show = G.real - G.comboHitsT < 2.2 && G.hits > 1;
   combo.hidden = !show;
@@ -2379,6 +2526,7 @@ function step(rdt) {
   }
   if (!G.scythe) G.sCd = Math.max(0, G.sCd - dt);
   G.fieldCd = Math.max(0, G.fieldCd - dt);
+  G.rUltCd = Math.max(0, G.rUltCd - dt);
   G.switchCd = Math.max(0, G.switchCd - rdt);
   G.breathFlash = Math.max(0, G.breathFlash - rdt * 2);
   // 蔷薇之息满：周身环绕花瓣与暗红剑气
@@ -2417,7 +2565,7 @@ function step(rdt) {
   if (G.ready) updateMinions(dt);
   updateRose(dt);
   field.update(dt);
-  moon.update(dt);
+  bolts.update(dt);
   rose.update(dt);
   slash.update(dt);
   sparks.update(dt);
@@ -2544,9 +2692,64 @@ function frame(now) {
 // 第一次按键 / 点击后才能出声（浏览器限制）
 addEventListener('keydown', () => SFX.unlock(), { capture: true });
 addEventListener('pointerdown', () => SFX.unlock(), { capture: true });
+/* ---------------- 技能说明 ---------------- */
+// 文本由 skills.js 按实际伤害数值生成；打开时暂停战斗，关闭后恢复原状态
+const sheet = { el: $('#skills'), body: $('#skBody'), char: 'sword', wasPaused: false, back: null };
+function renderSkills(char) {
+  sheet.char = char;
+  sheet.el.dataset.char = char;
+  sheet.body.innerHTML = skillsHTML(char);
+  sheet.body.scrollTop = 0;
+  for (const b of sheet.el.querySelectorAll('[role=tab]')) b.setAttribute('aria-selected', String(b.dataset.char === char));
+}
+function skillsOpen() {
+  return !sheet.el.hidden;
+}
+function openSkills(char = G.char) {
+  if (skillsOpen()) return;
+  sheet.wasPaused = G.paused;
+  sheet.back = document.activeElement;
+  G.paused = true;
+  attackUp();
+  renderSkills(char);
+  sheet.el.hidden = false;
+  sheet.el.querySelector('[aria-selected=true]').focus();
+}
+function closeSkills() {
+  if (!skillsOpen()) return;
+  sheet.el.hidden = true;
+  G.paused = sheet.wasPaused;
+  last = performance.now();
+  sheet.back?.focus?.();
+}
+for (const b of sheet.el.querySelectorAll('[role=tab]')) b.addEventListener('click', () => renderSkills(b.dataset.char));
+sheet.el.querySelector('.sk-tabs').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  const next = sheet.char === 'sword' ? 'witch' : 'sword';
+  renderSkills(next);
+  sheet.el.querySelector(`[data-char=${next}]`).focus();
+  e.preventDefault();
+});
+$('#skClose').addEventListener('click', closeSkills);
+sheet.el.addEventListener('pointerdown', (e) => {
+  if (e.target === sheet.el) closeSkills();
+});
+$('#info').addEventListener('click', () => (skillsOpen() ? closeSkills() : openSkills()));
 addEventListener('keydown', (e) => {
-  if (e.repeat) return;
   const k = e.key.toLowerCase();
+  if (skillsOpen()) {
+    if (k === 'escape' || k === 'h') {
+      closeSkills();
+      e.preventDefault();
+    } else if (k === '1' || k === '2') renderSkills(k === '1' ? 'sword' : 'witch');
+    return;
+  }
+  if (e.repeat) return;
+  if (k === 'h') {
+    openSkills();
+    e.preventDefault();
+    return;
+  }
   if (k === 'j' || k === ' ') attackDown();
   else if (k === 'e') press('e');
   else if (k === 'q' || k === 'r') press('ult');
@@ -2621,7 +2824,7 @@ canvas.addEventListener('dblclick', () => {
   try {
     const [mochiBuf, moonBuf] = await Promise.all([loadAsset('mochi'), loadAsset('moonrose')]);
     await slime.load(mochiBuf);
-    addMarkSprite(slime);
+    addOxTag(slime);
     // 场上四只小糰子
     for (const b of MINION_BASE) {
       const m = new Slime(0.55).cloneFrom(slime);
@@ -2630,7 +2833,7 @@ canvas.addEventListener('dblclick', () => {
       m.home.copy(b);
       m.deadT = 0;
       scene.add(m.group);
-      addMarkSprite(m);
+      addOxTag(m);
       minions.push(m);
     }
     {
@@ -2670,13 +2873,15 @@ requestAnimationFrame(frame);
 
 // 调试 / 自动测试用
 window.__fight = {
-  G, stick, slime, rose, slash, sparks, enchant, camera, press, render, bloom, screen, witch, minions, gfx, field, moon, shards, jelly, KICK, switchTo, attackDown, attackUp, startBurst, hold,
+  G, stick, slime, rose, slash, sparks, enchant, camera, press, render, bloom, screen, witch, minions, gfx, field, bolts, shards, reduceOx, oxidize, jelly, KICK, switchTo, attackDown, attackUp, startBurst, hold,
   get roseArt() {
     return roseArt;
   },
   get garden() {
     return garden;
   },
+  openSkills,
+  closeSkills,
   pause(b = true) {
     G.paused = b;
   },
