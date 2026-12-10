@@ -4,8 +4,7 @@
  *                 身旁漂浮着一个氮原子（原子核 + 两层电子轨道：内层 2 个、外层 5 个电子），施法时移到手前。
  *   OxBolts       普攻射出的氧原子弹：炽白的核心包着一层橙红的光，沿弧线飞向目标并拖出火星。
  *   Electrons     电子转移：标着 e⁻ 的小球。氧化时从糰子身上的氮飞出去，还原时飞进来，到达的一刻价态才改变。
- *   ElectronField E「电子还原」：地面青蓝色的电子旋涡，上空悬着一颗带三条轨道的原子；
- *                 持续把领域里的小糰子吸向中心。
+ *   E「电子过载」的巨型氮原子与爆炸在 atom.js。
  */
 import * as THREE from 'three';
 import { Stickman } from './stickman.js';
@@ -66,6 +65,7 @@ export class Caster {
     this.spin = 0;
     this.spinV = 1.2;
     this.heat = 0; // 0 = 平时（蓝），>0 偏氧化（橙），<0 偏还原（青）
+    this.sit = 0; // 坐姿（电子过载时坐在巨型原子上）
     this.build();
     this.visible = false;
   }
@@ -212,7 +212,10 @@ export class Caster {
     const sUp = J.chest.clone().sub(J.pelvis).normalize();
     const sB = back.clone().addScaledVector(sUp, -back.dot(sUp)).normalize();
     this.skirt.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(new V3().crossVectors(sUp, sB), sUp, sB));
-    this.skirt.position.copy(J.pelvis).addScaledVector(sUp, -0.3);
+    // 坐在原子核上时（sit → 1）下摆收短、往外撑开，搭在核上，不把原子核整个罩住
+    const sk = 1 - 0.5 * this.sit, sw = 1 + 0.2 * this.sit;
+    this.skirt.scale.set(sw, sk, sw);
+    this.skirt.position.copy(J.pelvis).addScaledVector(sUp, 0.125 - 0.425 * sk);
     // 原子：平时漂在右肩外侧上下浮动；施法时移到手前
     this.cast = Math.max(0, this.cast - dt * 1.4);
     const k = smooth(0, 0.35, this.cast);
@@ -394,130 +397,5 @@ export class OxBolts {
       }
     }
     this.list = this.list.filter((b) => !b.done);
-  }
-}
-
-/* ------------------------------------------------------------------ */
-const FIELD_VS = 'varying vec2 vL; void main(){ vL = position.xz; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }';
-const FIELD_FS = `uniform float uR, uT, uA; varying vec2 vL;
-void main(){
-  float r = length(vL) / uR;
-  if (r > 1.0) discard;
-  float a = atan(vL.y, vL.x);
-  float sp = sin(a * 5.0 + log(r + 0.03) * 7.5 + uT * 4.0);
-  float arms = smoothstep(0.15, 0.95, sp) * smoothstep(0.04, 0.3, r);
-  float sp2 = sin(a * 9.0 + log(r + 0.03) * 12.0 + uT * 6.5);
-  float fine = smoothstep(0.7, 1.0, sp2) * smoothstep(0.1, 0.5, r) * 0.6;
-  float rq = (1.0 - r) / 0.03, tq = (0.9 - r) / 0.007;
-  float rim = exp(-rq * rq);
-  float tick = exp(-tq * tq) * step(0.45, fract(a * 36.0 / 6.2831853 - uT * 0.15));
-  float core = 1.0 - smoothstep(0.0, 0.28, r);
-  vec3 col = vec3(0.01, 0.04, 0.1) + vec3(0.1, 0.55, 1.1) * (arms * 0.75 + fine) * (1.0 - r * 0.4) + vec3(0.5, 2.0, 3.2) * (rim + tick * 0.8);
-  float alpha = (0.36 + 0.42 * core + 0.25 * arms) * smoothstep(1.0, 0.9, r) + rim + tick * 0.6;
-  gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0) * uA);
-}`;
-
-export class ElectronField {
-  constructor(scene, sparks) {
-    this.scene = scene;
-    this.sparks = sparks;
-    this.active = false;
-    this.center = new V3();
-    this.radius = 6.5;
-    this.grp = new THREE.Group();
-    this.grp.visible = false;
-    scene.add(this.grp);
-    this.mat = new THREE.ShaderMaterial({
-      uniforms: { uR: { value: 1 }, uT: { value: 0 }, uA: { value: 0 } },
-      vertexShader: FIELD_VS, fragmentShader: FIELD_FS, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
-    });
-    const disc = new THREE.CircleGeometry(1, 128);
-    disc.rotateX(-Math.PI / 2);
-    this.disc = new THREE.Mesh(disc, this.mat);
-    this.disc.position.y = 0.03;
-    this.disc.renderOrder = 3;
-    // 上空的大原子：发光的核 + 三条倾斜的轨道，每条轨道上一颗电子
-    this.orb = new THREE.Group();
-    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.62, 32, 20), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.9, 1.7, 3.0) }));
-    const corona = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(0, true), color: new THREE.Color('#5fe3ff').multiplyScalar(2.2), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
-    corona.scale.setScalar(2.6);
-    const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(0.3), color: new THREE.Color('#3d8bff').multiplyScalar(1.1), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.6 }));
-    halo.scale.setScalar(6);
-    this.orb.add(halo, corona, ball);
-    const bandMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.8, 2.2, 3.2) }), elMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2, 3, 3.4) });
-    this.bands = [0, 1, 2].map((i) => {
-      const g = new THREE.Group();
-      g.rotation.set(1.25, (i * Math.PI) / 3, 0);
-      g.add(new THREE.Mesh(new THREE.TorusGeometry(1.45, 0.018, 6, 96), bandMat));
-      const e = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 8), elMat);
-      g.add(e);
-      this.orb.add(g);
-      return { g, e, ph: i * 2.1 };
-    });
-    this.corona = corona;
-    this.grp.add(this.disc, this.orb);
-    this.t = 0;
-  }
-  start(center, radius, dur) {
-    this.center.copy(center).setY(0);
-    this.radius = radius;
-    this.dur = dur;
-    this.t = 0;
-    this.active = true;
-    this.closing = false;
-    this.grp.visible = true;
-    this.grp.position.copy(this.center);
-    this.disc.scale.setScalar(radius);
-    this.mat.uniforms.uR.value = 1;
-  }
-  get remain() {
-    return this.active ? Math.max(0, this.dur - this.t) : 0;
-  }
-  /** 上空原子的世界坐标（电子从这里落下） */
-  get top() {
-    return this.center.clone().setY(this.orb.position.y);
-  }
-  /** 领域内（水平距离） */
-  contains(p, pad = 0) {
-    return this.active && !this.closing && Math.hypot(p.x - this.center.x, p.z - this.center.z) < this.radius + pad;
-  }
-  update(dt) {
-    if (!this.active) return;
-    this.t += dt;
-    const t = this.t;
-    const open = 1 - Math.pow(1 - clamp(t / 0.45, 0, 1), 3);
-    const close = this.t > this.dur ? smooth(0, 0.55, this.t - this.dur) : 0;
-    this.closing = close > 0;
-    const k = open * (1 - close);
-    this.disc.scale.setScalar(this.radius * Math.max(0.001, k * (1 + 0.04 * Math.sin(t * 3))));
-    this.mat.uniforms.uT.value = t;
-    this.mat.uniforms.uA.value = Math.min(1, k * 1.2);
-    this.orb.position.y = 5.4 + Math.sin(t * 1.3) * 0.15;
-    this.orb.scale.setScalar(Math.max(0.001, k));
-    this.corona.material.opacity = 0.75 + 0.25 * Math.sin(t * 4.5);
-    for (const b of this.bands) {
-      b.g.rotation.z = t * 0.5;
-      const a = t * 3.2 + b.ph;
-      b.e.position.set(Math.cos(a) * 1.45, Math.sin(a) * 1.45, 0);
-    }
-    if (dt > 0 && this.sparks && k > 0.2) {
-      // 向内螺旋的电子 + 从上空原子落下的光
-      const n = Math.ceil(dt * 90 * k);
-      for (let j = 0; j < n; j++) {
-        const a = rnd() * Math.PI * 2, r = this.radius * rr(0.75, 1.0);
-        const p = this.center.clone().add(new V3(Math.cos(a) * r, rr(0.05, 0.5), Math.sin(a) * r));
-        const inward = this.center.clone().sub(p).setY(0).normalize();
-        const tang = new V3(-inward.z, 0, inward.x);
-        this.sparks.emit(p, inward.multiplyScalar(rr(4, 7)).addScaledVector(tang, rr(3, 6)), { color: PC_E[(rnd() * 4) | 0], i: rr(2.5, 4), size: rr(0.035, 0.06), life: rr(0.6, 1.0), stretch: 0.03, drag: 0.6, attract: { to: this.center.clone().setY(0.3), k: 3, kill: 0.6 } });
-      }
-      if (rnd() < dt * 30 * k) {
-        const top = this.top;
-        this.sparks.emit(top.clone().add(new V3(rr(-0.6, 0.6), -0.8, rr(-0.6, 0.6))), new V3(rr(-0.4, 0.4), -rr(3, 6), rr(-0.4, 0.4)), { color: PC_E[(rnd() * 4) | 0], i: 3, size: 0.04, life: rr(0.6, 1.0), stretch: 0.04, drag: 0.4 });
-      }
-    }
-    if (this.t > this.dur + 0.6) {
-      this.active = false;
-      this.grp.visible = false;
-    }
   }
 }

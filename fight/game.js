@@ -9,7 +9,7 @@
  *     被动「还原剂」：命中挂着氮的糰子时把它还原 1 价
  *   氮素术士（按 2 切换；按 1 切回剑士时触发登场技「蔷薇·断界」）
  *     糰子身上可以挂一个氮原子（氧化数 -3 ~ +5）；氧化数每降 1 就打出一次固定的还原伤害
- *     J：氧化弹（三连，每发 +1 价）  E：电子还原（电子云，立即还原 4 价并持续还原）
+ *     J：氧化弹（三连，每发 +1 价）  E：电子过载（坐上巨型氮原子吸收电子，两套普攻后丢出原子核引爆，见 atom.js）
  *     Q：全还原 —— 随机挂上 +5 / +4 / +3，再一口气还原到 -3
  */
 import * as THREE from 'three';
@@ -19,11 +19,12 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { Stickman, ACTIONS, HOME, retreatSpec, ultSpec, cageSpec, SWORD, SCYTHE, faceYaw } from './stickman.js';
+import { Stickman, ACTIONS, HOME, retreatSpec, ultSpec, cageSpec, SWORD, SCYTHE, faceYaw, THRONE } from './stickman.js';
 import { Garden, GARDEN_CENTER } from './garden.js';
 import { RoseFX, SlashFX, Sparks, ScreenShader, ROSE_TINTS, GroundFX, Shards, Jelly } from './fx.js';
 import { SFX } from './sfx.js';
-import { Caster, OxBolts, Electrons, ElectronField, PC_OX, PC_E } from './redox.js';
+import { Caster, OxBolts, Electrons, PC_OX, PC_E } from './redox.js';
+import { GiantAtom, AtomBlast, ATOM } from './atom.js';
 import { SWORD_DMG, REDOX, OX_MIN, OX_MAX, OX_FORM, OX_COL, oxSign, skillsHTML } from './skills.js';
 import { Slime } from './slime.js';
 import { createPetalGeometry, createLeafGeometries, createBloomGeometries, getMaterials, mulberry32 } from '../roses/rose-vine.js';
@@ -203,7 +204,9 @@ const witch = new Caster(scene, { home: HOME, target });
 witch.visible = false;
 const bolts = new OxBolts(scene, sparks);
 const elec = new Electrons(scene, sparks);
-const field = new ElectronField(scene, sparks);
+// E「电子过载」：术士坐在上面的巨型氮原子，和它最后的爆炸
+const giant = new GiantAtom(scene, sparks);
+const blast = new AtomBlast(scene);
 const minions = [];
 // 附魔：点亮「月下蔷薇」刀身上的发光茎纹（Awakening inlay），并让光点沿刀身升起
 const enchant = { level: 0, target: 0, inlay: [], blade: null };
@@ -221,6 +224,7 @@ const PC = {
   blood: ['#ff2a3d', '#d0102e', '#ff6b7a'],
   ox: PC_OX,
   el: PC_E,
+  m: ['#e2c9ff', '#b48cff', '#fff0ff', '#c49bff'], // M 层（过载）的电子
 };
 const rv = (k) => new V3(rr(-k, k), rr(-k, k), rr(-k, k));
 const Y_UP = new V3(0, 1, 0);
@@ -237,7 +241,7 @@ const G = {
   hits: 0, comboHitsT: -9, ready: false, paused: false, emitters: [], prevRoot: new V3(),
   // 新机制
   char: 'sword', switchCd: 0, scythe: false, sTimer: 0, sCd: 0, lastS: null, lastSEnd: -9, breath: 0, breathFlash: 0,
-  ent: null, entHit: [], iaiHit: [], warp: 0, warpOn: false, tremble: 0, fieldCd: 0, wCombo: 0, lastWEnd: -9, rUltCd: 0, fieldTick: 0,
+  ent: null, entHit: [], iaiHit: [], warp: 0, warpOn: false, tremble: 0, atomCd: 0, atom: null, atomCam: 0, wCombo: 0, lastWEnd: -9, rUltCd: 0,
 };
 const E_DURATION = 20, E_CD = 4, ULT_CD = SWORD_DMG.ultCd, DOMAIN_DUR = SWORD_DMG.domainDur;
 const S_DURATION = SWORD_DMG.scytheDur, S_CD = SWORD_DMG.scytheCd, SWITCH_CD = 1.2, HOLD_T = 0.45;
@@ -301,6 +305,16 @@ function press(kind) {
 }
 function pressWitch(kind) {
   const w = witch.st, busy = w.busy, canCancel = busy && w.clip.spec.cancel !== undefined && w.t >= w.clip.spec.cancel;
+  if (G.atom) {
+    // 电子过载中：坐在原子核上只能普攻（aw1 → aw2 → aw3 为一套），E / Q 都不能用
+    if (kind !== 'attack') return pulse(kind === 'e' ? '#btnE' : '#btnQ');
+    if (G.atom.phase !== 'seat' || (busy && !canCancel)) return queue('attack');
+    const chained = ['aw1', 'aw2'].includes(w.current) && (busy || G.time - G.lastWEnd < 0.6);
+    if (!chained) G.wCombo = 0;
+    playW(['aw1', 'aw2', 'aw3'][G.wCombo]);
+    G.wCombo = (G.wCombo + 1) % 3;
+    return;
+  }
   if (kind === 'attack') {
     if (busy && !canCancel) return queue('attack');
     const chained = ['w1', 'w2'].includes(w.current) && (busy || G.time - G.lastWEnd < 0.6);
@@ -308,10 +322,9 @@ function pressWitch(kind) {
     playW(['w1', 'w2', 'w3'][G.wCombo]);
     G.wCombo = (G.wCombo + 1) % 3;
   } else if (kind === 'e') {
-    if (G.fieldCd > 0) return pulse('#btnE');
+    if (G.atomCd > 0) return pulse('#btnE');
     if (busy && !canCancel) return queue('e');
-    playW('wE');
-    G.fieldCd = REDOX.eCd;
+    startAtom();
   } else if (kind === 'ult') {
     // 全还原
     if (G.rUltCd > 0) return pulse('#btnQ');
@@ -523,10 +536,12 @@ function giveElectron(from, e, o = {}) {
 }
 function takeElectrons(e, k, o = {}) {
   const from = tagPos(e);
+  // 电子过载中：被抢走的电子不回术士身边的小原子，而是飞进她坐着的巨型原子，落进轨道上的空位
+  const toAtom = !!G.atom && giant.active && ['summon', 'seat', 'crit', 'lift'].includes(G.atom.phase);
   for (let i = 0; i < k; i++)
-    elec.send(from, () => witch.ringCenter, {
-      dur: 0.34, delay: i * (o.gap ?? 0.035), arc: 1.3, side: k > 1 ? (i / (k - 1) - 0.5) * 1.6 : rr(-0.4, 0.4), size: e.minion ? 0.5 : 0.62, ...o,
-      onArrive: () => witch.pulse(0.25, 1),
+    elec.send(from, toAtom ? () => giant.slotPos() : () => witch.ringCenter, {
+      dur: toAtom ? 0.62 : 0.34, delay: i * (o.gap ?? 0.035), arc: toAtom ? 1.9 : 1.3, side: k > 1 ? (i / (k - 1) - 0.5) * 1.6 : rr(-0.4, 0.4), size: e.minion ? 0.5 : 0.62, ...o,
+      onArrive: toAtom ? atomAbsorb : () => witch.pulse(0.25, 1),
     });
 }
 /** 还原 1 价：一次固定伤害（不浮动、不再触发剑士的还原），电子汇进糰子 */
@@ -671,22 +686,8 @@ function updateMinions(dt) {
       const u = Math.min(1, m.spawnT / 0.45), c1 = 2.2;
       m.group.scale.setScalar(Math.max(0.001, 1 + (c1 + 1) * (u - 1) ** 3 + c1 * (u - 1) ** 2));
     } else m.group.scale.setScalar(1);
-    // 电子云：吸向中心（贴着主糰子围成一圈）
-    if (field.contains(m.home, m.radius)) {
-      const slotR = slime.radius + m.radius + 0.12;
-      const d = m.home.clone().setY(0).sub(anchor);
-      const dist = d.length() || 1;
-      if (dist > slotR + 0.05) {
-        const slot = anchor.clone().addScaledVector(d.divideScalar(dist), slotR);
-        const step = Math.min(dist - slotR, Math.max(1.5, (dist - slotR) * 2.6) * dt);
-        const mv = slot.sub(m.home).setY(0).normalize();
-        m.home.addScaledVector(mv, step);
-        m.tilt.vx += mv.z * 6 * dt;
-        m.tilt.vz -= mv.x * 6 * dt;
-        if (rnd() < dt * 40) sparks.emit(ePos(m).add(rv(m.radius)), mv.clone().multiplyScalar(rr(3, 6)), { color: pick(PC.el), i: 3.5, size: 0.04, life: rr(0.3, 0.5), stretch: 0.04, drag: 1 });
-      }
-      m.returnT = 3.5;
-    } else if ((m.returnT = Math.max(0, (m.returnT || 0) - dt)) <= 0) {
+    // 被打飞 / 推开后慢慢走回原位
+    if ((m.returnT = Math.max(0, (m.returnT || 0) - dt)) <= 0) {
       const to = m.base.clone().sub(m.home).setY(0), d = to.length();
       if (d > 0.08) {
         m.home.addScaledVector(to.divideScalar(d), Math.min(d, 1.3 * dt));
@@ -714,18 +715,6 @@ function updateMinions(dt) {
         } else (a.minion ? a : b).home.addScaledVector(d, a.minion ? -1 : 1);
       }
     }
-  // 电子云：每隔 fieldTick 秒，从上空的原子落下电子，把范围内的氮还原 1 价
-  if (field.active && !field.closing && witch.current !== 'wQ') {
-    G.fieldTick += dt;
-    if (G.fieldTick >= REDOX.fieldTick) {
-      G.fieldTick -= REDOX.fieldTick;
-      const top = field.top;
-      for (const e of enemies())
-        if (field.contains(e.home, e.radius) && e.ox !== null && e.ox > OX_MIN) {
-          giveElectron(top, e, { dur: 0.4, arc: 0.4, side: rr(-0.6, 0.6), onArrive: () => reduceOx(e, { from: top }) });
-        }
-    }
-  } else G.fieldTick = 0;
 }
 /** 范围判定：center 周围 reach（按敌人表面算） */
 function inRadius(center, reach) {
@@ -2502,6 +2491,334 @@ function onEvent(ev) {
   }
 }
 
+/* ---------------- 氮素术士 E「电子过载」 ---------------- */
+// 召唤巨型氮原子 → 跳上去坐在原子核上 → 原子不断吸收电子（自己从四周吸 + 氧化弹从糰子身上抢来的）
+// → 得到电子 = 被还原：氧化数 0 → −3（N³⁻，L 层补满 8 个，八隅体）→ 再多的电子只能挤进更大的 M 层（3s、3p）
+// → 轨道一圈圈胀大、扭曲，原子越来越不稳定 → 坐着打完两套普攻，站起来把不稳定的原子核丢向糰子，大爆炸，
+// 爆炸把吸进来的电子全部甩进糰子，每颗还原 1 价
+const SUPS = '⁰¹²³⁴⁵⁶⁷⁸⁹';
+const sup = (n) => String(n).split('').map((c) => SUPS[+c]).join('');
+/** 吸了 n 颗电子的氮：电子组态（1s² 2s² 2p³ → 2p⁶ → 3s² → 3p⁶） */
+function atomConfig(n) {
+  let s = `1s² 2s² 2p${sup(3 + Math.min(n, 3))}`;
+  if (n > 3) s += ` 3s${sup(Math.min(n - 3, 2))}`;
+  if (n > 5) s += ` 3p${sup(n - 5)}`;
+  return s;
+}
+function atomStage(n) {
+  if (n === 0) return '中性氮原子';
+  if (n < ATOM.OCTET) return '吸收电子 · 被还原';
+  if (n === ATOM.OCTET) return '八隅体 · 稳定';
+  if (n < 7) return '过载 · M 层打开';
+  if (n < 10) return '不稳定 · 轨道扭曲';
+  if (n < ATOM.MAX) return '极不稳定';
+  return '临界';
+}
+/** 以原子 → 糰子方向为基准的局部坐标（镜头用）：[右, 上, 后] */
+function atomFrame(c) {
+  const d = c.clone().sub(slime.group.position).setY(0);
+  if (d.lengthSq() < 1e-4) d.set(0, 0, 1);
+  d.normalize();
+  const r = new V3(d.z, 0, -d.x);
+  return (o, base = c) => base.clone().addScaledVector(r, o[0]).add(new V3(0, o[1], 0)).addScaledVector(d, o[2]).toArray();
+}
+function startAtom() {
+  G.atom = { phase: 'summon', t: 0, sets: 0, trickle: 0, start: G.time, c: new V3(), vel: new V3(), from: new V3(), to: new V3(), mid: new V3(), dur: 0.5, setFlash: 0 };
+  G.wCombo = 0;
+  G.queue = null;
+  playW('aSummon');
+}
+function atomSummon() {
+  const A = G.atom;
+  if (!A) return;
+  const P = witch.st.pose, f = new V3(-Math.sin(P.yaw), 0, -Math.cos(P.yaw));
+  A.c.copy(P.root).addScaledVector(f, THRONE.fwd).setY(THRONE.atomY);
+  A.vel.set(0, 0, 0);
+  giant.begin(A.c);
+  // 身旁的小原子化作一道光飞过去，变成巨型原子的核
+  const from = witch.ringCenter.clone();
+  sparks.stream((u) => from.clone().lerp(A.c, u).add(new V3(0, Math.sin(u * Math.PI) * 0.8, 0)), 50, { speed: [2.4, 3], colors: PC.el, i: 4.4, size: 0.05, spreadT: 0.2, life: 0.5, jitter: 0.04 });
+  slash.ring(A.c.clone().setY(0.05), 3.8, '#5fe3ff', 0.6);
+  sparks.ring(A.c.clone().setY(0.08), 90, { speed: [5, 9], colors: PC.el, i: 3.8, size: 0.06, life: [0.4, 0.7], lift: 0.5 });
+  // 质子（橙）、中子（白）、电子（青）从四面八方汇过来
+  G.emitters.push({ until: G.time + 0.62, fn: (dt) => sparks.converge(A.c, Math.ceil(240 * dt), { r: [2, 5.5], colors: PC.el.concat(['#ff8a5c', '#ffd2b8', '#eef3ff']), i: 4.2, size: 0.05, life: 0.55, k: 22, swirl: 2.4 }) });
+  witch.pulse(2, -1);
+  SFX.heavy(0.35);
+  SFX.absorb(0);
+  G.shake = Math.max(G.shake, 0.12);
+  toast('电子过载');
+  const F = atomFrame(A.c);
+  startCine([{ t: 0.45, pos: F([5.2, 0.6, 6.4]), look: F([0, 0.6, 0.4]), fov: 46 }, { t: 1.35, pos: F([4.6, 0.9, 6.9]), look: F([0, 0.9, 0.3]), fov: 46 }], [1.35, 2.1]);
+}
+function atomSit() {
+  const A = G.atom;
+  if (!A) return;
+  A.phase = 'seat';
+  A.t = 0;
+  A.trickle = 0;
+  A.start = G.time;
+  giant.kick = 1;
+  A.vel.y -= 2.2; // 坐上去时原子往下一沉
+  slash.ring(A.c.clone().setY(0.05), 2.6, '#9fe9ff', 0.4);
+  sparks.burst(witch.st.J.pelvis, 30, { speed: [1.5, 4], colors: PC.el, i: 4, size: [0.03, 0.05], life: [0.25, 0.45], drag: 3 });
+  SFX.land(0.5);
+  G.shake = Math.max(G.shake, 0.1);
+}
+/** 从四周的空气里吸进一颗电子（被动） */
+function ambientElectron() {
+  const A = G.atom, a = rr(0, Math.PI * 2), el = rr(0.05, 1.0), R = rr(6.5, 8.5);
+  const from = A.c.clone().add(new V3(Math.cos(a) * Math.cos(el) * R, Math.sin(el) * R * 0.55, Math.sin(a) * Math.cos(el) * R));
+  from.y = Math.max(0.4, from.y);
+  sparks.burst(from, 8, { speed: [0.5, 1.6], colors: PC.el, i: 3.6, size: [0.025, 0.04], life: [0.2, 0.4], drag: 3 });
+  elec.send(from, () => giant.slotPos(), { dur: rr(0.75, 1.0), arc: rr(0.4, 1.6), side: rr(-1.4, 1.4), size: 0.46, onArrive: atomAbsorb });
+}
+/** 一颗电子落进原子的轨道 */
+function atomAbsorb() {
+  const A = G.atom;
+  if (!A || !giant.active) return;
+  const at = giant.slotPos();
+  const r = giant.absorb();
+  if (!r) {
+    // 已经装满：电子被弹开，炸成一团火花
+    sparks.burst(at, 14, { speed: [2, 5], colors: PC.m, i: 4, size: [0.03, 0.05], life: [0.2, 0.35], stretch: 0.03, drag: 3 });
+    giant.kick = Math.max(giant.kick, 0.4);
+    return;
+  }
+  const n = r.n, M = r.shell === 2, cols = M ? PC.m : PC.el;
+  A.absorbFlash = 1;
+  sparks.burst(at, M ? 26 : 16, { speed: [1.5, 4.5], colors: cols, i: 4.2, size: [0.03, 0.05], life: [0.2, 0.4], stretch: 0.03, drag: 3 });
+  slash.flash(at, M ? 1.1 : 0.8, M ? '#c49bff' : '#7fe8ff', 0.12, 1.6);
+  SFX.absorb(n);
+  if (n === ATOM.OCTET) {
+    // L 层满 8 个：N³⁻，八隅体
+    toast('八隅体 · N³⁻（L 层 8 个电子）');
+    sparks.ring(giant.center.clone(), 60, { normal: new V3(0, 1, 0), r0: 1.8, speed: [2, 4], colors: PC.el.concat(PC.hot), i: 4, size: 0.05, life: [0.3, 0.5], drag: 2 });
+  } else if (n === ATOM.OCTET + 1) {
+    toast('电子过载 · 挤进 M 层（3s）');
+    sparks.ring(giant.center.clone(), 90, { normal: new V3(0, 1, 0), r0: 2.4, speed: [4, 7], colors: PC.m, i: 4.2, size: 0.055, life: [0.35, 0.6], drag: 2 });
+    G.shake = Math.max(G.shake, 0.15);
+    SFX.heavy(0.3);
+  } else if (n === 8) {
+    toast('原子核不稳定');
+    G.shake = Math.max(G.shake, 0.12);
+  } else if (n === ATOM.MAX) {
+    toast(`临界 · N${sup(n)}⁻`);
+    SFX.critical(0.8);
+    G.shake = Math.max(G.shake, 0.22);
+    slash.flash(giant.center, 3.5, '#e8d8ff', 0.2, 1.8);
+  }
+}
+function startThrow() {
+  const A = G.atom;
+  if (!A || A.phase !== 'seat') return;
+  A.phase = 'crit';
+  A.t = 0;
+  G.locked = true;
+  G.queue = null;
+  hold.down = false;
+  playW('aThrow');
+}
+function atomCrit() {
+  const A = G.atom;
+  if (!A) return;
+  giant.extra = 1;
+  SFX.critical(1.1);
+  slowmo(0.5, 0.45);
+  G.shake = Math.max(G.shake, 0.22);
+  toast('原子核临界！');
+  // 电子被硬生生扯进来，地上的七角印爆亮
+  G.emitters.push({ until: G.time + 1.0, fn: (dt) => sparks.converge(giant.center, Math.ceil(200 * dt), { r: [2.5, 6], colors: PC.el.concat(PC.m), i: 4.4, size: 0.05, life: 0.5, k: 26, swirl: 3 }) });
+  sparks.ring(A.c.clone().setY(0.1), 120, { speed: [6, 11], colors: PC.m.concat(PC.el), i: 4, size: 0.06, life: [0.4, 0.7], lift: 0.6 });
+  const F = atomFrame(A.c), S = slime.group.position.clone();
+  startCine([
+    { t: 0.32, pos: F([7.6, 0.9, 6.2]), look: F([0, 1.3, 0]), fov: 46 },
+    { t: 0.92, pos: F([8.4, 2.2, 9.6]), look: F([0, 2.1, 1.6]), fov: 48 },
+    { t: 1.3, pos: F([8.6, 3.4, 10.5]), look: F([0, 1.8, 0], A.c.clone().lerp(S, 0.5)), fov: 50 },
+    { t: 1.75, pos: F([9.6, 7.0, 13.5], S), look: F([0, 1.6, 0.5], S), fov: 54 },
+    { t: 2.7, pos: F([10.4, 7.6, 14.6], S), look: F([0, 1.5, 0.5], S), fov: 54 },
+  ], [2.7, 3.5]);
+}
+function atomLift() {
+  const A = G.atom;
+  if (!A) return;
+  A.phase = 'lift';
+  A.t = 0;
+  A.from.copy(giant.center);
+  sparks.burst(giant.center, 50, { speed: [2, 6], colors: PC.m.concat(PC.el), i: 4.2, size: [0.03, 0.06], life: [0.3, 0.5], drag: 2.5 });
+}
+function atomThrow() {
+  const A = G.atom;
+  if (!A) return;
+  A.phase = 'fly';
+  A.t = 0;
+  A.from.copy(giant.center);
+  A.to.copy(ePos(slime));
+  A.to.y = Math.max(1.1, A.to.y);
+  A.mid.copy(A.from).lerp(A.to, 0.5).add(new V3(0, 2.6, 0));
+  A.dur = 0.5;
+  SFX.whoosh(1.2);
+  G.shake = Math.max(G.shake, 0.15);
+  KICK.v.y -= 0.8;
+  sparks.burst(A.from, 70, { speed: [3, 8], colors: PC.m.concat(PC.el, PC.hot), i: 4.4, size: [0.03, 0.06], life: [0.25, 0.5], stretch: 0.04, drag: 2.6 });
+}
+/** 原子撞上糰子：一瞬间往里塌缩，然后炸开 */
+function atomImplode() {
+  const A = G.atom;
+  A.phase = 'implode';
+  A.t = 0;
+  G.hitstop = Math.max(G.hitstop, 0.05);
+  sparks.converge(giant.center, 160, { r: [1.5, 4.5], colors: PC.el.concat(PC.m, PC.hot), i: 4.6, size: 0.05, life: 0.16, k: 60, swirl: 1 });
+  slash.flash(giant.center, 2.4, '#ffffff', 0.12, 2);
+}
+function atomBoom() {
+  const A = G.atom, n = giant.n, k = n / ATOM.MAX, c = A.to.clone(), ground = c.clone().setY(0), R = REDOX.atomR;
+  const tilts = giant.shells.map((s) => s.tilt.getWorldQuaternion(new THREE.Quaternion()));
+  giant.hide();
+  blast.fire(ground, 0.35 + 0.65 * k, tilts);
+  // 冲击：顿帧 → 白闪 → 慢放，镜头往下一砸、视野一缩
+  G.hitstop = Math.max(G.hitstop, 0.13);
+  slowmo(0.25, 0.75);
+  G.fxv.flash = Math.max(G.fxv.flash || 0, 0.2);
+  G.shake = Math.max(G.shake, 0.75);
+  KICK.v.y -= 4.2;
+  KICK.fovV -= 42;
+  shockAt(c, 2.2);
+  SFX.atomBoom(0.8 + 0.4 * k);
+  SFX.shatter();
+  slash.flash(c, 5, '#e8f6ff', 0.2, 1.6);
+  slash.ring(ground, R * 1.12, '#9fe9ff', 0.85);
+  slash.ring(ground, R * 0.7, '#c49bff', 0.6);
+  sparks.ring(ground.clone().setY(0.12), 280, { r0: 0.8, speed: [14, 24], colors: PC.el.concat(PC.m, PC.hot), i: 3.8, size: 0.08, stretch: 0.06, life: [0.5, 0.9], lift: 0.5, drag: 1.2 });
+  sparks.burst(c, 320, { speed: [6, 22], colors: PC.el.concat(PC.m, PC.ox, PC.hot), i: 4.4, size: [0.04, 0.09], life: [0.5, 1.1], stretch: 0.05, drag: 1.6, g: 3 });
+  sparks.burst(c, 70, { dir: new V3(0, 1, 0), spread: 0.35, speed: [12, 26], colors: PC.hot.concat(PC.el), i: 4.6, size: [0.05, 0.09], life: [0.5, 0.9], stretch: 0.08, drag: 1.4 });
+  gfx.puff(ground.clone().setY(0.8), { size: 7.5, life: 1.8, opacity: 0.5 });
+  gfx.debris(ground, 60, { speed: [5, 14], up: [6, 14], size: [0.06, 0.24], r0: 1.5 });
+  for (let i = 0; i < 9; i++) {
+    const a = (i * Math.PI * 2) / 9 + rr(-0.12, 0.12);
+    gfx.crack(ground, new V3(Math.cos(a), 0, Math.sin(a)), { len: R * rr(0.7, 0.95), width: 3, r0: 2.6, reveal: 0.25, heat: 2.4, life: 7, decay: 0.55, hot: i % 3 ? [0.5, 1.8, 3.6] : [2.4, 0.9, 3.6] });
+  }
+  // 余烬：焦痕上一直往上飘的电光
+  G.emitters.push({
+    until: G.time + 2.2,
+    fn: (dt) => {
+      for (let i = 0; i < Math.ceil(70 * dt); i++) {
+        const a = rr(0, Math.PI * 2), d = Math.sqrt(rnd()) * R * 0.7;
+        sparks.emit(ground.clone().add(new V3(Math.cos(a) * d, 0.1, Math.sin(a) * d)), new V3(rr(-0.3, 0.3), rr(1.2, 3.5), rr(-0.3, 0.3)), { color: pick(PC.el.concat(PC.m)), i: 3.4, size: rr(0.03, 0.05), life: rr(0.5, 1.1), tw: 0.5, drag: 0.8 });
+      }
+    },
+  });
+  // 伤害：吸进来的电子越多，炸得越狠
+  const dmg = REDOX.atomBase + REDOX.atomPerE * n;
+  const hit = inRadius(ground, R);
+  for (const e of hit) dealDamage(dmg, 'crit', 1.9, { enemy: e, lift: 1.2, stop: 0.16, from: ground, cutDir: false, jit: 0.3 });
+  // 吸进来的 n 颗电子全部甩出去：每颗飞进一只糰子的氮，还原 1 价（优先给还能降得最多的）
+  const live = hit.filter((e) => e.alive);
+  for (const e of live) if (e.ox === null) oxidize(e, 0);
+  const room = new Map(live.map((e) => [e, e.ox === null ? 0 : e.ox - OX_MIN])), steps = new Map();
+  for (let i = 0; i < n; i++) {
+    let best = null;
+    for (const e of live) if (room.get(e) > 0 && (!best || room.get(e) > room.get(best))) best = e;
+    const from = c.clone().add(new V3(rr(-1.2, 1.2), rr(0.4, 2.2), rr(-1.2, 1.2)));
+    if (!best) {
+      // 没有糰子能再收电子了：电子四散
+      sparks.burst(from, 16, { speed: [3, 8], colors: PC.el, i: 4, size: [0.03, 0.05], life: [0.3, 0.5], drag: 2 });
+      continue;
+    }
+    const e = best, step = steps.get(e) || 0;
+    room.set(e, room.get(e) - 1);
+    steps.set(e, step + 1);
+    giveElectron(from, e, { delay: 0.32 + i * 0.07, dur: 0.42, arc: 2.2, side: rr(-1.6, 1.6), onArrive: () => reduceOx(e, { from, big: true, step, stop: 0.012 }) });
+  }
+  toast(`原子核爆炸 · 吸收 ${n} 颗电子`);
+  G.atom = null;
+  G.atomCd = REDOX.eCd;
+}
+function updateAtom(dt) {
+  blast.update(dt);
+  giant.update(dt, camera);
+  const A = G.atom;
+  if (!A || !(dt > 0)) return;
+  A.t += dt;
+  A.setFlash = Math.max(0, A.setFlash - dt * 2);
+  A.absorbFlash = Math.max(0, (A.absorbFlash || 0) - dt * 3);
+  const J = witch.st.J, pos = giant.group.position;
+  if (A.phase === 'summon') pos.copy(A.c);
+  else if (A.phase === 'seat') {
+    // 原子托着术士：跟着骨盆走，带一点弹簧的滞后（坐上去、第三段跃起时原子会一沉一弹）
+    const want = J.pelvis.clone();
+    want.y -= ATOM.RN + 0.1;
+    A.vel.addScaledVector(want.sub(A.c), 90 * dt).multiplyScalar(Math.max(0, 1 - 11 * dt));
+    A.c.addScaledVector(A.vel, dt);
+    pos.copy(A.c);
+    // 被动：每隔一阵从四周吸进一颗电子；平时也有细碎的电光不断被吸过去
+    A.trickle += dt;
+    if (A.trickle >= REDOX.atomTrickle) {
+      A.trickle -= REDOX.atomTrickle;
+      if (giant.n < ATOM.MAX) ambientElectron();
+    }
+    sparks.converge(A.c, Math.ceil((30 + 50 * giant.I) * dt), { r: [3, 6.5], colors: giant.n > ATOM.OCTET ? PC.m.concat(PC.el) : PC.el, i: 3.6, size: 0.035, life: 0.7, k: 14, swirl: 2 });
+    // 没打完两套也不能一直坐着：时间到了自动丢
+    if (G.time - A.start > REDOX.atomMaxT && (!witch.st.busy || witch.st.clip.spec.cancel !== undefined)) startThrow();
+  } else if (A.phase === 'crit') {
+    // 临界：原子剧烈抖动
+    pos.copy(A.c).add(rv(0.06 + 0.05 * giant.I));
+  } else if (A.phase === 'lift') {
+    // 术士跃开时用念力把原子拽到头顶，越拽越紧（压缩）
+    const holdAt = J.hR.clone().add(J.hL).multiplyScalar(0.5).add(new V3(0, 1.0, 0));
+    const u = smooth(0, 0.45, A.t);
+    pos.copy(A.from).lerp(holdAt, u).add(rv(0.05));
+    giant.squeeze = lerp(1, 0.6, u);
+    if (rnd() < dt * 30) sparks.emit(pos.clone().add(rv(1)), rv(2), { color: pick(PC.m.concat(PC.el)), i: 4, size: 0.04, life: 0.3, drag: 2 });
+  } else if (A.phase === 'fly') {
+    // 丢出去：抛物线飞向糰子，越飞越快，身后拖着一长串电光
+    const u = clamp(A.t / A.dur, 0, 1), e = u * (0.55 + 0.45 * u), q = 1 - e;
+    const prev = pos.clone();
+    pos.copy(A.from).multiplyScalar(q * q).addScaledVector(A.mid, 2 * q * e).addScaledVector(A.to, e * e);
+    giant.squeeze = lerp(0.6, 0.85, u);
+    const v = pos.clone().sub(prev);
+    for (let i = 0; i < 6; i++) sparks.emit(prev.clone().lerp(pos, rnd()).add(rv(0.35)), v.clone().multiplyScalar(-rr(2, 6)).add(rv(1)), { color: pick(PC.m.concat(PC.el, PC.hot)), i: 4.2, size: rr(0.04, 0.08), stretch: 0.05, life: rr(0.25, 0.5), drag: 2 });
+    if (u >= 1) atomImplode();
+  } else if (A.phase === 'implode') {
+    giant.squeeze = lerp(0.85, 0.06, smooth(0, 0.13, A.t));
+    if (A.t >= 0.13) atomBoom();
+  }
+}
+/** 原子旁边的价态牌：氧化数、离子符号、电子组态、阶段、不稳定度 */
+function updateAtomTag() {
+  const el = $('#atomTag');
+  const A = G.atom, show = !!A && G.char === 'witch' && giant.active && A.phase !== 'fly' && A.phase !== 'implode';
+  el.hidden = !show;
+  if (!show) return;
+  const n = giant.n, I = giant.I;
+  if (el.dataset.n !== String(n)) {
+    el.dataset.n = String(n);
+    $('#atOx').textContent = oxSign(-n);
+    $('#atSym').innerHTML = n ? `N<sup>${n > 1 ? n : ''}−</sup>` : 'N';
+    $('#atCfg').textContent = atomConfig(n);
+    $('#atE').textContent = `吸收 e⁻ × ${n} / ${ATOM.MAX}`;
+    el.classList.remove('pop');
+    void el.offsetWidth;
+    el.classList.add('pop');
+  }
+  setText('#atStage', A.phase === 'seat' || A.phase === 'summon' ? atomStage(n) : '临界 · 丢出！');
+  $('#atBar').style.width = `${(Math.max(I, 0.02) * 100).toFixed(1)}%`;
+  el.style.setProperty('--c', I < 0.01 ? (n >= ATOM.OCTET ? '#7fffd4' : '#5fe3ff') : I < 0.5 ? '#9f9bff' : I < 0.85 ? '#c78cff' : '#ffffff');
+  el.classList.toggle('crit', I > 0.85 || A.phase !== 'seat');
+  // 跟着原子：放在原子左侧（窄屏固定在上方）
+  if (innerWidth < 640) {
+    el.style.transform = `translate(${innerWidth / 2}px, 126px) translate(-50%, 0)`;
+    return;
+  }
+  const c = giant.center, camR = new V3().setFromMatrixColumn(camera.matrixWorld, 0);
+  const outer = giant.shells.reduce((m, s) => (s.vis > 0.05 ? Math.max(m, s.r) : m), 1.2) * giant.squeeze;
+  pv.copy(c).project(camera);
+  const x0 = (pv.x * 0.5 + 0.5) * innerWidth, y0 = (-pv.y * 0.5 + 0.5) * innerHeight;
+  pv.copy(c).addScaledVector(camR, -outer).project(camera);
+  const x1 = (pv.x * 0.5 + 0.5) * innerWidth;
+  const x = clamp(x1 - 18, 400, innerWidth - 20), y = clamp(y0 - 20, 130, innerHeight - 190);
+  el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-100%, -50%)`;
+}
+
 /* ---------------- 氮素术士的事件 ---------------- */
 function onWitchEvent(ev) {
   const w = witch.st;
@@ -2510,7 +2827,8 @@ function onWitchEvent(ev) {
       // 普攻：氧原子弹，每发命中把目标的氮 +1 价
       const n = ev.n;
       witch.pulse(n === 3 ? 1.4 : 1, 1);
-      const from = witch.ringCenter.clone();
+      // 坐在原子上时从手心射出（第二段左手、第三段双手之间），平时从身旁的小原子射出
+      const J = w.J, from = G.atom ? (n === 1 ? J.hR.clone() : n === 2 ? J.hL.clone() : J.hR.clone().add(J.hL).multiplyScalar(0.5)) : witch.ringCenter.clone();
       const list = enemies().sort((a, b) => a.group.position.distanceTo(w.pose.root) - a.radius - (b.group.position.distanceTo(w.pose.root) - b.radius));
       const dmg = REDOX.bolt[n - 1];
       for (let i = 0; i < REDOX.boltN[n - 1]; i++) {
@@ -2534,39 +2852,30 @@ function onWitchEvent(ev) {
       sparks.burst(from, 30, { speed: [2, 5], colors: PC.ox, i: 4, size: [0.03, 0.05], life: [0.2, 0.4], drag: 3 });
       break;
     }
-    case 'eCharge': {
-      witch.pulse(2, -1);
-      G.emitters.push({
-        until: G.time + 0.55,
-        fn: (dt) => sparks.converge(witch.ringCenter, Math.ceil(140 * dt), { r: [1.5, 3.5], colors: PC.el, i: 4, size: 0.045, life: 0.6, k: 24, swirl: 2 }),
-      });
+    case 'atomSummon':
+      atomSummon();
       break;
-    }
-    case 'eField': {
-      // E：电子云。已挂氮的立即还原 4 价，没挂的挂上 N₂
-      const c = slime.group.position.clone().setY(0), R = REDOX.fieldR;
-      field.start(c, R, REDOX.fieldDur);
-      G.fieldTick = 0;
-      slash.ring(c, R * 1.1, '#5fe3ff', 0.7);
-      sparks.ring(c.clone().setY(0.1), 160, { r0: 0.5, speed: [10, 16], colors: PC.el, i: 3.6, size: 0.07, life: [0.5, 0.8], lift: 0.4 });
-      const from = witch.ringCenter.clone(), top = c.clone().setY(5.4);
-      sparks.stream((u) => from.clone().lerp(top, u).add(new V3(0, Math.sin(u * Math.PI) * 1.5, 0)), 80, { speed: [1.8, 2.6], colors: PC.el, i: 4.5, size: 0.06, spreadT: 0.25, life: 1, jitter: 0.06 });
-      for (const e of enemies())
-        if (Math.hypot(e.group.position.x - c.x, e.group.position.z - c.z) - e.radius < R) {
-          const had = e.ox !== null;
-          dealDamage(REDOX.fieldDmg, 'el', 0.3, { enemy: e });
-          if (!had) {
-            oxidize(e, 0);
-            continue;
-          }
-          const steps = Math.min(REDOX.eReduce, e.ox - OX_MIN);
-          for (let i = 0; i < steps; i++) giveElectron(top, e, { delay: 0.06 + i * 0.1, dur: 0.34, arc: 0.4, side: (i % 2 ? 1 : -1) * 0.5, onArrive: () => reduceOx(e, { from: top, step: i }) });
-        }
-      toast('电子还原');
-      G.shake = Math.max(G.shake, 0.3);
-      SFX.heavy(0.5);
+    case 'atomSit':
+      atomSit();
       break;
-    }
+    case 'atomCrit':
+      atomCrit();
+      break;
+    case 'atomLift':
+      atomLift();
+      break;
+    case 'atomThrow':
+      atomThrow();
+      break;
+    case 'land':
+      // 丢原子前从核顶跃下、落地
+      if (w.current === 'aThrow') {
+        SFX.land(0.9);
+        sparks.ring(ev.pos.clone().setY(0.06), 30, { speed: [2.5, 4.5], colors: PC.el, i: 2.6, size: 0.05, life: [0.3, 0.5], lift: 0.4 });
+        slash.ring(ev.pos, 1.4, '#9fe9ff', 0.3);
+        G.shake = Math.max(G.shake, 0.08);
+      }
+      break;
     case 'oxCharge': {
       // Q 起手：原子被橙红的光点包住，镜头拉到侧面
       witch.pulse(2.4, 1);
@@ -2633,8 +2942,18 @@ function onWitchEvent(ev) {
       break;
     }
     case 'end': {
-      if (['w1', 'w2', 'w3'].includes(w.current)) G.lastWEnd = G.time;
-      if (w.current === 'wQ') G.locked = false;
+      if (['w1', 'w2', 'w3', 'aw1', 'aw2', 'aw3'].includes(w.current)) G.lastWEnd = G.time;
+      if (w.current === 'wQ' || w.current === 'aThrow') G.locked = false;
+      if (w.current === 'aThrow') G.wCombo = 0;
+      // 坐着打完一套（第三段收招）记一套；打满就丢出原子核
+      if (w.current === 'aw3' && G.atom && G.atom.phase === 'seat') {
+        G.atom.sets++;
+        G.atom.setFlash = 1;
+        if (G.atom.sets >= REDOX.atomSets) {
+          startThrow();
+          break;
+        }
+      }
       if (G.queue && G.real - G.queueT < 1.0) runQueue();
       else G.queue = null;
       break;
@@ -2712,7 +3031,7 @@ function switchTo(c) {
   if (!G.ready) return;
   const btn = c === 'sword' ? '#mem1' : '#mem2';
   if (G.char === c) return;
-  if (G.switchCd > 0 || G.locked || G.ent || G.caging || G.ult) return pulse(btn);
+  if (G.switchCd > 0 || G.locked || G.ent || G.caging || G.ult || G.atom) return pulse(btn);
   hold.down = false;
   G.queue = null;
   if (c === 'witch') {
@@ -2989,6 +3308,11 @@ function followCam(out) {
   const ax = new V3(base.z, 0, -base.x).normalize();
   base.applyAxisAngle(ax, -orbit.pitch);
   base.y = Math.max(base.y, 0.6 - look.y + 0.5);
+  // 电子过载：术士坐得高、原子很大，镜头抬高一点、退远一点
+  if (G.atomCam > 0.001) {
+    look.y += 1.05 * G.atomCam;
+    base.multiplyScalar(1 + 0.2 * G.atomCam);
+  }
   out.pos.copy(look).add(base).add(new V3((anchor.x - HOME.x) * 0.35, 0, (anchor.z - HOME.z) * 0.25));
   out.look.copy(look);
   out.fov = 40;
@@ -3130,14 +3454,14 @@ function updateUI(rdt) {
   $('#cdQ').textContent = W ? (G.rUltCd > 0 ? G.rUltCd.toFixed(1) : '') : domainOn && domainLeft > 0 ? domainLeft.toFixed(0) : G.ultCd > 0 ? G.ultCd.toFixed(1) : '';
   setText('#bigQ', W ? '还' : '庭');
   btnQ.setAttribute('aria-label', W ? '终结技 全还原' : '终结技 蔷薇庭园');
-  // E：剑士 = 蔷薇之镰；术士 = 电子还原
-  const eCd = W ? G.fieldCd : G.scythe ? 0 : G.sCd, eMax = W ? REDOX.eCd : S_CD;
+  // E：剑士 = 蔷薇之镰；术士 = 电子过载
+  const eCd = W ? (G.atom ? 0 : G.atomCd) : G.scythe ? 0 : G.sCd, eMax = W ? REDOX.eCd : S_CD;
   btnE.style.setProperty('--cd', eCd / eMax);
-  btnE.classList.toggle('on', !W && G.scythe);
+  btnE.classList.toggle('on', W ? !!G.atom : G.scythe);
   btnE.classList.toggle('nitro', W);
   $('#cdE').textContent = eCd > 0 ? eCd.toFixed(1) : '';
-  setText('#bigE', W ? '电' : '镰');
-  btnE.setAttribute('aria-label', W ? 'E 技能 电子还原' : 'E 技能 蔷薇之镰');
+  setText('#bigE', W ? '核' : '镰');
+  btnE.setAttribute('aria-label', W ? 'E 技能 电子过载' : 'E 技能 蔷薇之镰');
   setText('#bigA', W ? '氧' : G.scythe ? '镰' : '斩');
   btnA.classList.toggle('nitro', W);
   btnA.classList.toggle('rose', !W && (G.scythe || G.breath >= 1));
@@ -3155,8 +3479,8 @@ function updateUI(rdt) {
   br.style.setProperty('--flash', G.breathFlash);
   setText('#breathPct', `${Math.round(G.breath * 100)}%`);
   const banner = $('#banner');
-  const fieldOn = field.active && !field.closing;
-  banner.hidden = !G.scythe && !G.ult && !(G.domainEnd !== null || G.caging) && !fieldOn;
+  const atomOn = !!G.atom && W;
+  banner.hidden = !G.scythe && !G.ult && !(G.domainEnd !== null || G.caging) && !atomOn;
   const stageName = G.char === 'sword' && stick.busy ? stick.clip.spec.stage : null;
   if (G.ult) {
     $('#bannerText').textContent = '终结技 · 蔷薇庭园';
@@ -3170,11 +3494,21 @@ function updateUI(rdt) {
   } else if (G.scythe) {
     $('#bannerText').textContent = stageName ? `蔷薇之镰 · ${stageName}` : `蔷薇之镰 · 剩余 ${Math.ceil(Math.max(0, G.sTimer))} 秒`;
     $('#bannerBar').style.width = `${(Math.max(0, G.sTimer) / S_DURATION) * 100}%`;
-  } else if (fieldOn) {
-    $('#bannerText').textContent = `电子云 · 剩余 ${Math.ceil(field.remain)} 秒`;
-    $('#bannerBar').style.width = `${(field.remain / REDOX.fieldDur) * 100}%`;
+  } else if (atomOn) {
+    const A = G.atom, left = Math.max(0, REDOX.atomMaxT - (G.time - A.start));
+    if (A.phase === 'summon') {
+      setText('#bannerText', '电子过载 · 召唤氮原子');
+      $('#bannerBar').style.width = '100%';
+    } else if (A.phase === 'seat') {
+      setText('#bannerText', `电子过载 · 普攻 ${A.sets}/${REDOX.atomSets} 套 · ${Math.ceil(left)} 秒`);
+      $('#bannerBar').style.width = `${(left / REDOX.atomMaxT) * 100}%`;
+    } else {
+      setText('#bannerText', '原子核临界 · 丢出！');
+      $('#bannerBar').style.width = '100%';
+    }
   }
-  $('#banner').classList.toggle('nitro', fieldOn && !G.scythe && !G.ult && G.domainEnd === null);
+  $('#banner').classList.toggle('nitro', atomOn && !G.scythe && !G.ult && G.domainEnd === null);
+  updateAtomTag();
   updateOxTags();
   const combo = $('#combo');
   const show = G.real - G.comboHitsT < 2.2 && G.hits > 1;
@@ -3263,6 +3597,9 @@ function step(rdt) {
     }
   }
   if (witch.visible) for (const ev of witch.update(dt)) onWitchEvent(ev);
+  // 电子过载期间，身旁的小原子收起来（她坐在大的那颗上）
+  witch.ring.visible = witch.visible && !G.atom;
+  witch.sit += ((G.atom && witch.st.stance === 'throne' ? 1 : 0) - witch.sit) * (1 - Math.exp(-dt * 8));
   for (const t of due) t.fn();
   // 衔接：连击停手后甩刀残心 → 回到原位；站久了转一下刀
   if (!stick.busy && !G.locked && !G.queue && G.char === 'sword' && stick.group.visible) {
@@ -3294,7 +3631,8 @@ function step(rdt) {
     if (G.sTimer <= 0 && !stick.busy) play('sdispel');
   }
   if (!G.scythe) G.sCd = Math.max(0, G.sCd - dt);
-  G.fieldCd = Math.max(0, G.fieldCd - dt);
+  if (!G.atom) G.atomCd = Math.max(0, G.atomCd - dt);
+  G.atomCam += ((G.atom ? 1 : 0) - G.atomCam) * (1 - Math.exp(-rdt * 2.5));
   G.rUltCd = Math.max(0, G.rUltCd - dt);
   G.switchCd = Math.max(0, G.switchCd - rdt);
   G.breathFlash = Math.max(0, G.breathFlash - rdt * 2);
@@ -3336,7 +3674,7 @@ function step(rdt) {
   updateGrace(dt);
   petalVortex(dt);
   updateRibbons(dt);
-  field.update(dt);
+  updateAtom(dt);
   bolts.update(dt);
   elec.update(dt);
   rose.update(dt);
@@ -3647,7 +3985,7 @@ requestAnimationFrame(frame);
 
 // 调试 / 自动测试用
 window.__fight = {
-  G, stick, slime, rose, slash, sparks, enchant, camera, press, render, bloom, screen, composer, witch, minions, gfx, field, bolts, shards, reduceOx, oxidize, jelly, KICK, switchTo, attackDown, attackUp, startBurst, hold,
+  G, stick, slime, rose, slash, sparks, enchant, camera, press, render, bloom, screen, composer, witch, minions, gfx, giant, blast, atomAbsorb, startThrow, bolts, shards, reduceOx, oxidize, jelly, KICK, switchTo, attackDown, attackUp, startBurst, hold,
   get roseArt() {
     return roseArt;
   },

@@ -195,6 +195,40 @@ export const SFX = {
     hiss(t, 0.14, { f0: 900, f1: 3400, q: 2, gain: 0.12 * k });
     tone(t, 0.12, { type: 'triangle', f0: 480, f1: 1250, gain: 0.06 * k });
   },
+  /** 巨型原子吸进一颗电子：清脆的「叮」；装得越多越低沉，泛音越来越失谐（不稳定） */
+  absorb(n = 0) {
+    if (!ready() || !gate('absorb', 45)) return;
+    const t = ctx.currentTime, f = 1320 * Math.pow(2, -n / 10), det = 1 + 0.006 * Math.max(0, n - 3);
+    tone(t, 0.2, { f0: f * 1.5, f1: f, gain: 0.08, wet: 0.45 });
+    tone(t, 0.16, { type: 'triangle', f0: f * 2 * det, f1: f * 1.9 * det, gain: 0.025 + 0.004 * n, wet: 0.45 });
+    if (n > 3) tone(t, 0.1, { type: 'square', f0: f * 0.5, f1: f * 0.47, gain: 0.012 * (n - 3) });
+  },
+  /** 原子核临界：低频嗡鸣往上爬 + 尖锐的啸叫 */
+  critical(dur = 1) {
+    if (!ready() || !gate('critical', 300)) return;
+    const t = ctx.currentTime;
+    tone(t, dur, { type: 'sawtooth', f0: 70, f1: 330, gain: 0.1, attack: 0.08, wet: 0.4 });
+    tone(t, dur, { f0: 520, f1: 2600, gain: 0.05, attack: 0.1, wet: 0.5 });
+    hiss(t, dur, { f0: 600, f1: 5200, q: 4, gain: 0.12, attack: 0.1, wet: 0.3 });
+  },
+  /** 原子核被丢出去：呼啸 */
+  whoosh(k = 1) {
+    if (!ready() || !gate('whoosh', 120)) return;
+    const t = ctx.currentTime;
+    hiss(t, 0.45, { f0: 2400, f1: 400, q: 1.2, gain: 0.25 * k, wet: 0.2 });
+    tone(t, 0.4, { type: 'triangle', f0: 900, f1: 180, gain: 0.07 * k, wet: 0.3 });
+  },
+  /** 原子核爆炸：先一记「吸」，再是超低频的轰鸣 + 爆裂 + 长长的回响 */
+  atomBoom(k = 1) {
+    if (!ready() || !gate('atomBoom', 400)) return;
+    const t = ctx.currentTime;
+    tone(t, 0.12, { f0: 180, f1: 1400, gain: 0.12 });
+    tone(t + 0.1, 1.6, { f0: 70, f1: 18, gain: 1.0 * k, wet: 0.6 });
+    tone(t + 0.1, 0.9, { type: 'sawtooth', f0: 140, f1: 30, gain: 0.22 * k, wet: 0.5 });
+    hiss(t + 0.1, 1.8, { type: 'lowpass', f0: 2400, f1: 60, q: 0.7, gain: 0.85 * k, wet: 0.6 });
+    hiss(t + 0.1, 0.08, { type: 'highpass', f0: 2600, gain: 0.5 });
+    for (let i = 0; i < 10; i++) hiss(t + 0.15 + i * 0.05 + Math.random() * 0.04, 0.06 + Math.random() * 0.08, { f0: 300 + Math.random() * 1200, q: 2, gain: 0.14 * k });
+  },
   /** 落地 */
   land(k = 1) {
     if (!ready() || !gate('land', 90)) return;

@@ -1490,7 +1490,7 @@ void main(){
   gl_FragColor = vec4(col, alpha);
 }`;
 // 纵向裂地：冲击点一圈放射状裂纹的焦坑，一条参差的主裂缝向前延伸，两侧有分叉细缝，缝里透出红热
-const CRACK_FS = `uniform float uLen, uR0, uReveal, uHeat, uAlpha, uSeed; varying vec2 vL;
+const CRACK_FS = `uniform float uLen, uR0, uReveal, uHeat, uAlpha, uSeed; uniform vec3 uHot; varying vec2 vL;
 ${DECAL_COMMON}
 void main(){
   float x = vL.x, z = vL.y;
@@ -1512,7 +1512,7 @@ void main(){
   float crack = clamp(max(mainC, max(fis * 0.85, radial * 0.9)), 0.0, 1.0);
   float inner = mainC * (1.0 - smoothstep(0.0, wm * 0.5, dm));
   float hot = uHeat * (inner * 1.4 + fis * 0.45 + radial * 0.6) * (0.55 + 0.45 * smoothstep(front - 3.0, front, z) + crater * 0.5);
-  vec3 col = mix(vec3(0.3, 0.16, 0.15), vec3(0.05, 0.01, 0.015), max(crack, crater * 0.55)) + vec3(3.8, 0.3, 0.26) * hot;
+  vec3 col = mix(vec3(0.3, 0.16, 0.15), vec3(0.05, 0.01, 0.015), max(crack, crater * 0.55)) + uHot * hot;
   float a = max(crack, max(crater * 0.4, lip * 0.45));
   gl_FragColor = vec4(col, a * uAlpha);
 }`;
@@ -1557,14 +1557,14 @@ export class GroundFX {
     return this.addDecal(geo, mat, center, 0, { reveal, heat, life });
   }
   /** 纵向裂地：从 start 沿 dir 延伸 len 米 */
-  crack(start, dir, { len = 11, width = 3.2, r0 = 1.9, reveal = 0.28, heat = 1.4, life = 9, decay = 0.55, seed = rnd() * 50 } = {}) {
+  crack(start, dir, { len = 11, width = 3.2, r0 = 1.9, reveal = 0.28, heat = 1.4, life = 9, decay = 0.55, seed = rnd() * 50, hot = [3.8, 0.3, 0.26] } = {}) {
     const geo = new THREE.PlaneGeometry(width, len + r0 * 1.4, 1, 1);
     geo.rotateX(-Math.PI / 2);
     geo.translate(0, 0, (len - r0 * 1.4) / 2);
     // PlaneGeometry 旋转后局部 z 与世界 -y 对应：翻转 z 让 +z 指向前方
     geo.scale(1, 1, -1);
     const mat = new THREE.ShaderMaterial({
-      uniforms: { uLen: { value: len }, uR0: { value: r0 }, uReveal: { value: 0 }, uHeat: { value: heat }, uAlpha: { value: 1 }, uSeed: { value: seed } },
+      uniforms: { uLen: { value: len }, uR0: { value: r0 }, uReveal: { value: 0 }, uHeat: { value: heat }, uAlpha: { value: 1 }, uSeed: { value: seed }, uHot: { value: new THREE.Vector3(...hot) } },
       vertexShader: DECAL_VS.replace('vL = position.xz', 'vL = vec2(position.x, -position.z)'), fragmentShader: CRACK_FS, transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
     });
     return this.addDecal(geo, mat, start, Math.atan2(-dir.x, -dir.z), { reveal, heat, life, decay });

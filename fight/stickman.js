@@ -47,6 +47,8 @@ const T = {
   scythe: { pelvisH: 1.36, lean: 0.08, twist: -0.15, side: 0, rHand: [0.32, 1.75, 0.35], blade: [0.3, 0.75, 0.55], edge: [-0.9, 0, 0.5], lGrip: 1, lOff: -0.75, lHand: [0.1, 1.2, 0], lMouth: 0, rFoot: [0.36, 0, 0.44], lFoot: [-0.38, 0, -0.42], sMouth: [-0.58, 1.68, 0.27], sDir: [-0.93, -0.15, -0.33], sHold: 0, ins: 0, insW: 0, wScale: 1 },
   // 氮素术士：站姿挺直，右手抬向身旁的氮原子
   witch: { pelvisH: 1.5, lean: 0.02, twist: 0.15, side: 0, rHand: [0.45, 1.55, 0.35], blade: [0, 1, 0], edge: [0, 0, 1], lGrip: 0, lHand: [-0.35, 1.2, 0.2], lMouth: 0, rFoot: [0.16, 0, 0.1], lFoot: [-0.16, 0, -0.06], sMouth: [-0.58, 1.68, 0.27], sDir: [-0.93, -0.15, -0.33], sHold: 0, ins: 0, insW: 0, wScale: 1, lOff: 0 },
+  // 坐在巨型氮原子的原子核上：骨盆贴着核顶，左腿翘在右腿上，左手搭在膝上，右手托着一点电光
+  throne: { pelvisH: 0.85, lean: -0.08, twist: 0.12, side: 0.03, rHand: [0.55, 1.42, 0.42], blade: [0, 1, 0], edge: [0, 0, 1], lGrip: 0, lHand: [-0.3, 1.0, 0.6], lMouth: 0, rFoot: [0.24, 0, 0.7], lFoot: [-0.06, 0.24, 0.66], sMouth: [-0.58, 1.68, 0.27], sDir: [-0.93, -0.15, -0.33], sHold: 0, ins: 0, insW: 0, wScale: 1, lOff: 0 },
 };
 function template(name) {
   const t = T[name] || T.guard, o = {};
@@ -805,6 +807,9 @@ export class Stickman {
 /* 招式（坐标：史莱姆在原点，主角初始在 HOME，镜头在主角身后 +Z 方向）     */
 /* ------------------------------------------------------------------ */
 const BL = SWORD.blade;
+/** 电子过载：原子核中心离地 atomY、在召唤时术士前方 fwd 米；坐上去时脚底（root）的高度 seatY */
+export const THRONE = { atomY: 2.2, fwd: 1.0, seatY: 2.02 };
+const SY = THRONE.seatY;
 export const ACTIONS = {
   // —— 普通四连：踏步横斩 → 上挑 → 回旋斩 → 蓄力突刺 ——
   n1: {
@@ -1213,16 +1218,6 @@ export const ACTIONS = {
       { t: 0.82, idle: 'witch' },
     ],
   },
-  wE: {
-    dur: 1.25, stance: 'witch',
-    events: [{ t: 0.05, type: 'eCharge' }, { t: 0.6, type: 'eField' }],
-    keys: [
-      { t: 0.3, yaw: 'face', rHand: [0.38, 2.6, 0.15], lHand: [-0.38, 2.6, 0.15], pelvisH: 1.56, lean: -0.14, twist: 0, lGrip: 0 },
-      { t: 0.5, rHand: [0.36, 2.66, 0.12], lHand: [-0.36, 2.66, 0.12] },
-      { t: 0.62, rHand: [0.4, 1.4, 0.88], lHand: [-0.4, 1.4, 0.88], lean: 0.2, pelvisH: 1.34, ease: 'snap' },
-      { t: 1.25, idle: 'witch' },
-    ],
-  },
   // 氮素术士 Q「全还原」：双手托起原子（先挂上高价态），收到胸前，再向前推出电子流
   wQ: {
     dur: 2.1, stance: 'witch',
@@ -1234,6 +1229,63 @@ export const ACTIONS = {
       { t: 1.06, rHand: [0.4, 1.45, 0.98], lHand: [-0.4, 1.45, 0.98], lean: 0.26, pelvisH: 1.3, twist: 0, rFoot: [0.2, 0, 0.32], lFoot: [-0.2, 0, -0.22], ease: 'snap' },
       { t: 1.5, rHand: [0.42, 1.5, 0.9], lHand: [-0.42, 1.5, 0.9], lean: 0.2, pelvisH: 1.34 },
       { t: 2.1, idle: 'witch' },
+    ],
+  },
+  /* 氮素术士 E「电子过载」：召唤巨型氮原子 → 跳上去坐在原子核上 */
+  aSummon: {
+    dur: 1.35, stance: 'throne',
+    events: [{ t: 0.04, type: 'atomSummon' }, { t: 0.9, type: 'atomSit' }],
+    keys: [
+      { t: 0.2, yaw: 'face', pelvisH: 1.14, lean: 0.24, twist: 0, side: 0, rHand: [0.5, 1.25, 0.75], lHand: [-0.5, 1.25, 0.75], lGrip: 0, rFoot: [0.24, 0, 0.18], lFoot: [-0.24, 0, -0.12] },
+      { t: 0.38, pelvisH: 1.08, lean: -0.06, rHand: [0.78, 2.25, 0.85], lHand: [-0.78, 2.25, 0.85], ease: 'out' },
+      { t: 0.56, rel: [0, 0, 0.3], y: 1.2, pelvisH: 1.4, lean: -0.1, rHand: [0.62, 2.15, 0.25], lHand: [-0.62, 2.15, 0.25], rFoot: [0.2, -0.05, 0.1], lFoot: [-0.2, 0.28, 0.25], ease: 'out' },
+      { t: 0.75, rel: [0, 0, 0.82], y: 2.6, pelvisH: 1.08, lean: 0.04, rHand: [0.85, 1.75, 0.15], lHand: [-0.85, 1.75, 0.15], rFoot: [0.22, 0.22, 0.52], lFoot: [-0.2, 0.32, 0.46], ease: 'out' },
+      { t: 0.92, rel: [0, 0, THRONE.fwd], y: SY - 0.04, pelvisH: 0.84, lean: -0.02, twist: 0.12, rHand: [0.6, 1.3, 0.35], lHand: [-0.42, 1.05, 0.55], rFoot: [0.24, 0, 0.7], lFoot: [-0.06, 0.24, 0.66], ease: 'in' },
+      { t: 1.06, y: SY - 0.09, pelvisH: 0.82, lean: 0.04, ease: 'out' },
+      { t: 1.35, idle: 'throne', y: SY, ease: 'soft' },
+    ],
+  },
+  // 坐着的普攻：和 w1–w3 一样的出手（同样的 bolt 事件与取消窗口），手的高度按坐姿放低
+  aw1: {
+    dur: 0.52, cancel: 0.26, stance: 'throne',
+    events: [{ t: 0.17, type: 'bolt', n: 1 }],
+    keys: [
+      { t: 0.1, yaw: 'face', rHand: [0.62, 1.55, 0.05], lHand: [-0.3, 1.0, 0.6], twist: -0.3, lean: -0.12 },
+      { t: 0.18, rHand: [0.3, 1.32, 1.0], twist: 0.22, lean: 0.04, ease: 'snap' },
+      { t: 0.52, idle: 'throne' },
+    ],
+  },
+  aw2: {
+    dur: 0.56, cancel: 0.28, stance: 'throne',
+    events: [{ t: 0.19, type: 'bolt', n: 2 }],
+    keys: [
+      { t: 0.1, yaw: 'face', lHand: [0.3, 1.35, 0.45], rHand: [0.5, 1.15, 0.3], twist: -0.42 },
+      { t: 0.2, lHand: [-0.78, 1.25, 0.72], twist: 0.36, lean: 0.02, ease: 'snap' },
+      { t: 0.56, idle: 'throne' },
+    ],
+  },
+  aw3: {
+    dur: 0.82, stance: 'throne',
+    events: [{ t: 0.33, type: 'bolt', n: 3 }],
+    keys: [
+      { t: 0.2, yaw: 'face', y: SY + 0.22, rHand: [0.32, 2.05, 0.2], lHand: [-0.32, 2.05, 0.2], pelvisH: 0.9, lean: -0.18 },
+      { t: 0.34, y: SY, rHand: [0.26, 1.35, 1.0], lHand: [-0.26, 1.35, 1.0], lean: 0.12, pelvisH: 0.84, ease: 'snap' },
+      { t: 0.82, idle: 'throne', y: SY },
+    ],
+  },
+  // 原子核临界：站上核顶 → 向后跃开、把原子拽到头顶 → 落地后仰蓄力 → 双手把它砸向糰子
+  aThrow: {
+    dur: 2.6, stance: 'witch', floor: true,
+    events: [{ t: 0.02, type: 'atomCrit' }, { t: 0.44, type: 'atomLift' }, { t: 1.02, type: 'atomThrow' }],
+    keys: [
+      { t: 0.22, yaw: 'face', y: SY + 0.72, pelvisH: 1.22, lean: 0.12, twist: 0, side: 0, rHand: [0.6, 1.6, 0.3], lHand: [-0.6, 1.6, 0.3], rFoot: [0.18, 0, 0.12], lFoot: [-0.18, 0, -0.1], ease: 'out' },
+      { t: 0.38, pelvisH: 1.02, lean: 0.3, rHand: [0.42, 1.3, 0.62], lHand: [-0.42, 1.3, 0.62], ease: 'in' },
+      { t: 0.6, rel: [0, 0, -1.7], y: 3.9, pelvisH: 1.36, lean: -0.26, rHand: [0.72, 2.45, 0.42], lHand: [-0.72, 2.45, 0.42], rFoot: [0.2, 0.26, -0.2], lFoot: [-0.2, 0.42, 0.12], ease: 'out' },
+      { t: 0.84, rel: [0, 0, -2.6], y: 0, pelvisH: 1.2, lean: -0.06, rHand: [0.36, 2.78, 0.2], lHand: [-0.36, 2.78, 0.2], rFoot: [0.28, 0, 0.35], lFoot: [-0.3, 0, -0.42], ease: 'in' },
+      { t: 0.98, pelvisH: 1.14, lean: -0.3, twist: 0.08, rHand: [0.3, 2.85, -0.38], lHand: [-0.3, 2.85, -0.38], ease: 'out' },
+      { t: 1.08, pelvisH: 1.2, lean: 0.44, twist: 0, rHand: [0.3, 1.9, 1.15], lHand: [-0.3, 1.9, 1.15], rFoot: [0.28, 0, 0.58], lFoot: [-0.3, 0, -0.5], ease: 'snap' },
+      { t: 1.6, pelvisH: 1.3, lean: 0.3, rHand: [0.36, 1.78, 1.0], lHand: [-0.36, 1.78, 1.0] },
+      { t: 2.6, idle: 'witch', y: 0, ease: 'soft' },
     ],
   },
   wIn: {
