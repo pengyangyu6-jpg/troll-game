@@ -831,7 +831,7 @@ function aerialCamera(stage) {
   } else {
     // 俯冲落地：镜头跟着往下压一点，等落地的那一下
     const span = Math.max(10, roseArt.radius), hi = [1.0, span * 1.38, span * 1.9], lo = [1.2, span * 1.42, span * 1.62];
-    startCine([{ t: 0.22, pos: hi, look: [-1.6, 2.9, 0.2], fov: 54 }, { t: 0.66, pos: lo, look: [-1.4, 0.4, 1.4], fov: 54 }, { t: 2.1, pos: lo, look: [-1.2, 0.6, 1.2], fov: 54 }], [1.9, 2.8]);
+    startCine([{ t: 0.22, pos: hi, look: [-1.6, 2.9, 0.2], fov: 54 }, { t: 0.66, pos: lo, look: [-1.4, 0.4, 1.4], fov: 54 }, { t: 2.5, pos: lo, look: [-1.2, 0.6, 1.2], fov: 54 }], [2.4, 3.3]);
   }
 }
 function beginRose() {
@@ -841,92 +841,135 @@ function beginRose() {
   group.position.copy(slime.group.position).setY(0.045);
   roseArt = { group, paths: [], petals: [], radius: 8.8, expires: G.time + 9, bloom: null, burst: null };
 }
-/** 地上的一笔（十字）：空中大斩甩出的剑气先飞到起笔点，再贴着地面沿路径犁过去，笔画一点点显现。
- *  o.flight：剑气从镰刃飞到起笔点的时间；o.dmg / o.power：剑气扫过糰子时的伤害 */
-function roseStroke(points, start, duration, width, o = {}) {
+/** 弧形一斩：空中大斩甩出一道新月形剑气，离开镰刃后一边张大一边放平，整片落到地上，
+ *  地上直接留下一道弧形斩痕（不刮地、不拖行）。两笔都从糰子正中斩过，交成一个弯的十字 */
+const QI_FLIGHT = 0.2, QI_LAND_S = 2.3;
+function arcSlash(which) {
   const art = roseArt;
   if (!art) return;
-  const layers = [];
-  for (const [size, tint, height] of [[width, 0x691c38, 0], [width * 0.5, 0xdb4569, 0.009], [width * 0.12, 0xffdb9b, 0.018]]) {
-    const pos = [], idx = [];
-    points.forEach(([x, z], i) => {
-      const prev = points[Math.max(0, i - 1)], next = points[Math.min(points.length - 1, i + 1)];
-      const dx = next[0] - prev[0], dz = next[1] - prev[1], length = Math.hypot(dx, dz) || 1;
-      const half = size * (0.25 + 0.75 * Math.pow(Math.sin((Math.PI * i) / (points.length - 1)), 0.45));
-      for (const sign of [-1, 1]) pos.push(x + (sign * dz) / length * half, height, z - (sign * dx) / length * half);
-      if (i) {
-        const j = i * 2;
-        idx.push(j - 2, j - 1, j, j, j - 1, j + 1);
-      }
-    });
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.setIndex(idx);
-    g.setDrawRange(0, 0);
-    const mesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: tint, side: THREE.DoubleSide, transparent: true, depthWrite: false }));
-    mesh.renderOrder = 2 + layers.length;
-    art.group.add(mesh);
-    layers.push(mesh);
-  }
-  // 灼痕：剑气刚走过的那一段地面烧得发白，离剑气越远越暗
-  const hp = [], hu = [], hs = [], hi = [], hw = width * 4;
-  points.forEach(([x, z], i) => {
-    const prev = points[Math.max(0, i - 1)], next = points[Math.min(points.length - 1, i + 1)];
-    const dx = next[0] - prev[0], dz = next[1] - prev[1], length = Math.hypot(dx, dz) || 1;
-    for (const sign of [-1, 1]) {
-      hp.push(x + (sign * dz) / length * hw, 0.026, z - (sign * dx) / length * hw);
-      hu.push(i / (points.length - 1));
-      hs.push(sign);
-    }
-    if (i) {
-      const j = i * 2;
-      hi.push(j - 2, j - 1, j, j, j - 1, j + 1);
-    }
+  art.paths.push({
+    which, launch: G.time + (which === 1 ? 0.68 : 0.46), flight: QI_FLIGHT,
+    dmg: which === 1 ? SWORD_DMG.scythe.s1 : SWORD_DMG.scythe.s2, power: which === 1 ? 0.95 : 1.15,
+    qi: null, from: null, land: null, fwd: null, q0: null, q1: null, landed: null, mark: null, hit: new Set(), boom: false, shatter: false,
   });
-  const hg = new THREE.BufferGeometry();
-  hg.setAttribute('position', new THREE.Float32BufferAttribute(hp, 3));
-  hg.setAttribute('aU', new THREE.Float32BufferAttribute(hu, 1));
-  hg.setAttribute('aS', new THREE.Float32BufferAttribute(hs, 1));
-  hg.setIndex(hi);
-  const heat = new THREE.Mesh(hg, new THREE.ShaderMaterial({
-    uniforms: { uHead: { value: 0 }, uA: { value: 0 }, uT: { value: 0 }, uLen: { value: Math.hypot(points[points.length - 1][0] - points[0][0], points[points.length - 1][1] - points[0][1]) } },
-    vertexShader: 'attribute float aU, aS; varying float vU, vS; void main(){ vU = aU; vS = aS; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-    fragmentShader: `uniform float uHead, uA, uT, uLen; varying float vU, vS;
-void main(){
-  float d = (uHead - vU) * uLen;
-  if (d < -0.15) discard;
-  float heat = exp(-max(d, 0.0) * 0.22) * smoothstep(-0.15, 0.1, d);
-  float c = 1.0 - abs(vS), core = c * c, edge = c;
-  float fl = 0.72 + 0.28 * sin(vU * 150.0 - uT * 26.0) * sin(vU * 53.0 + uT * 11.0);
-  vec3 col = mix(vec3(2.2, 0.16, 0.4), vec3(3.6, 2.6, 1.8), clamp(heat * core * 1.3 - 0.2, 0.0, 1.0));
-  gl_FragColor = vec4(col, clamp(heat * (core * 0.9 + edge * 0.25) * fl * uA, 0.0, 1.2));
-}`,
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
-  }));
-  heat.renderOrder = 5;
-  heat.visible = false;
-  art.group.add(heat);
-  const flight = o.flight ?? QI_FLIGHT;
-  art.paths.push({ points, start: G.time + start, launch: G.time + start - flight, flight, duration, layers, heat, u: 0, drag: 0, dmg: o.dmg || 0, power: o.power || 0.6, hit: new Set(), slam: false, gouge: false, endT: null, boom: false, shatter: false, prevTip: null, fxT: 0, qi: null, from: null });
   art.expires = G.time + 9;
 }
-// 剑气落地后的速度：一落地最快，收笔时减速
-const strokeEase = (u) => 1 - (1 - u) ** 2.4;
-const QI_FLIGHT = 0.18;
-function engraveCross(which) {
-  const a = 0.16 + ((which - 1) * Math.PI) / 2;
-  const points = Array.from({ length: 97 }, (_, i) => {
-    const d = (i / 48 - 1) * 5.45;
-    return [d * Math.cos(a), d * Math.sin(a)];
-  });
-  // 镰刀不碰地：s1 在 0.68 秒、s2 在 0.46 秒空中大斩甩出剑气，剑气飞 0.18 秒落到起笔点，再用 0.26 秒划完全长
-  roseStroke(points, (which === 1 ? 0.68 : 0.46) + QI_FLIGHT, 0.26, 0.14, { dmg: which === 1 ? SWORD_DMG.scythe.s1 : SWORD_DMG.scythe.s2, power: which === 1 ? 0.95 : 1.15 });
+/** 出刃：定下落点和落地时的朝向（凸的一边朝前，两笔各往一边偏一点，交叉成弯十字） */
+function launchArc(path) {
+  const art = roseArt, tip = stick.J.tip;
+  path.from = tip.clone();
+  path.land = art.group.position.clone().setY(0.07);
+  const fwd = new V3(path.land.x - tip.x, 0, path.land.z - tip.z);
+  if (fwd.lengthSq() < 1e-4) fwd.set(1, 0, 0);
+  fwd.normalize().applyAxisAngle(Y_UP, path.which === 1 ? 0.62 : -0.62);
+  const spread = new V3(-fwd.z, 0, fwd.x), dir = path.land.clone().sub(path.from).normalize();
+  path.fwd = fwd;
+  path.q0 = qiQuat(dir, spread);
+  path.q1 = qiQuat(fwd, spread);
+  path.qi = makeQi();
+  slash.flash(path.from, 3.4, '#ff5470', 0.2, 2);
+  slash.flash(path.from, 1.4, '#fff0e6', 0.1, 2.6);
+  sparks.burst(path.from, 46, { speed: [3, 9], colors: PC.blood.concat(PC.hot, PC.gold), i: 4.6, size: [0.03, 0.06], life: [0.2, 0.45], stretch: 0.04, drag: 3 });
+  // 出刃的一圈气浪：垂直于剑气飞出去的方向炸开
+  sparks.ring(path.from, 40, { normal: dir, r0: 0.25, speed: [6, 11], colors: PC.rose.concat(PC.gold), lift: 0, size: 0.05, stretch: 0.06, life: [0.18, 0.32], drag: 3.5 });
+  sparks.burst(path.from, 22, { dir, spread: 0.25, speed: [10, 18], colors: PC.hot.concat(PC.gold), i: 5, size: [0.03, 0.05], life: [0.12, 0.22], stretch: 0.08, drag: 2.5 });
+  for (let j = 0; j < 10; j++) rose.emitPetal(path.from.clone().add(rv(0.4)), dir.clone().multiplyScalar(rr(3, 7)).add(rv(2.2)), { life: rr(0.9, 1.6), drag: 1.8 });
+  G.shake = Math.max(G.shake, 0.08);
+  KICK.fovV -= 6;
+  SFX.swing(2.2);
 }
-/* ---- 剑气（新月形的光刃）：飞行时横着、落地后竖起来像一片鳍贴着地面划过 ---- */
+// 地上的弧形斩痕：整片新月形的深酒红烙印（越靠刃口越深，内缘撕成一缕缕，中间是顺着弧走的细纹），
+// 刃口一道深痕（暗酒红描边、玫红、正中一条金线），刃背再一道细痕
+const MARK_FS = `uniform float uA, uHeat, uRev, uT; varying vec2 vUv;
+void main(){
+  float x = clamp(vUv.x, 0.0, 1.0), o = clamp(vUv.y, 0.0, 1.0), f = abs(x - 0.5) * 2.0;
+  if (f > uRev) discard;
+  float tip = pow(max(sin(3.14159 * x), 0.0), 0.45);
+  float rag = 0.06 * sin(x * 67.0) + 0.04 * sin(x * 23.0 + 1.3) + 0.12;
+  float fill = smoothstep(rag, rag + 0.4, o);
+  float streak = 0.5 + 0.5 * sin(o * 64.0 + sin(x * 11.0) * 1.4); streak *= streak; streak *= streak;
+  float e = abs(o - 0.9);
+  float dark = 1.0 - smoothstep(0.07, 0.095, e), pink = 1.0 - smoothstep(0.032, 0.05, e), gold = 1.0 - smoothstep(0.006, 0.016, e);
+  float back = 1.0 - smoothstep(0.01, 0.026, abs(o - 0.66 - 0.02 * sin(x * 37.0)));
+  vec3 col = mix(vec3(0.05, 0.0, 0.016), vec3(0.24, 0.006, 0.06), fill) * (0.8 + 0.4 * streak);
+  float a = fill * (0.36 + 0.3 * streak) * (1.0 - dark);
+  a = max(a, back * 0.6);
+  col = mix(col, vec3(0.42, 0.02, 0.1), back);
+  a = max(a, dark * 0.95);
+  col = mix(col, vec3(0.12, 0.008, 0.035), dark);
+  col = mix(col, vec3(0.71, 0.06, 0.14), pink);
+  col = mix(col, mix(vec3(1.0, 0.71, 0.33), vec3(3.4, 2.6, 2.0), uHeat), gold);
+  // 刚落地时整道痕白热，很快冷下来
+  float fl = 0.8 + 0.2 * sin(x * 140.0 - uT * 30.0);
+  col += vec3(2.6, 0.5, 0.72) * uHeat * fl * (dark * 0.6 + fill * streak * 1.2 + back * 0.6);
+  gl_FragColor = vec4(col, clamp(a * tip * uA, 0.0, 1.0));
+}`;
+/** 落地：剑气整片拍在地上，沿弧线炸开火星和花瓣，弧线压到的糰子都被斩到 */
+function arcLand(path) {
+  const art = roseArt, S = QI_LAND_S;
+  path.landed = G.time;
+  const mark = new THREE.Mesh(crescentGeo(QI_R, QI_W, QI_SPAN, 128), new THREE.ShaderMaterial({ uniforms: { uA: { value: 1 }, uHeat: { value: 1 }, uRev: { value: 0 }, uT: { value: 0 } }, vertexShader: QI_VS, fragmentShader: MARK_FS, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+  mark.position.copy(path.land).sub(art.group.position).setY(0.014);
+  mark.quaternion.copy(path.q1);
+  mark.scale.setScalar(S);
+  mark.renderOrder = 3;
+  art.group.add(mark);
+  path.mark = mark;
+  const hub = path.land.clone().addScaledVector(path.fwd, -(QI_R - QI_W * 0.5) * S), p = new V3(), out = new V3();
+  for (let i = 0; i <= 44; i++) {
+    qiEdge(path.qi, i / 44, p, 0.04);
+    p.y = 0.1;
+    out.copy(p).sub(hub).setY(0).normalize();
+    sparks.emit(p, out.clone().multiplyScalar(rr(1.5, 5)).setY(rr(2.5, 6.5)), { color: pick(PC.gold.concat(PC.rose, PC.hot)), i: 4.4, size: rr(0.035, 0.06), stretch: 0.05, life: rr(0.25, 0.5), drag: 2.4, g: 4 });
+    sparks.emit(p, out.clone().multiplyScalar(rr(6, 11)).setY(rr(0.3, 1.2)), { color: pick(PC.rose.concat(PC.hot)), i: 4, size: rr(0.03, 0.05), stretch: 0.07, life: rr(0.15, 0.28), drag: 3 });
+    if (i % 4 === 0) rose.emitPetal(p.clone().setY(0.3), out.clone().multiplyScalar(rr(1, 3)).setY(rr(2, 4.5)), { life: rr(1, 1.7), drag: 1.5 });
+    if (i % 11 === 5) gfx.puff(p.clone().setY(0.25), { size: 1.2, life: 0.6, opacity: 0.3, vel: out.clone().multiplyScalar(1.5) });
+  }
+  for (const u of [0.04, 0.96]) slash.flash(qiEdge(path.qi, u, p, 0.1).clone().setY(0.2), 1.2, '#ff8eae', 0.12, 1.6);
+  slash.flash(path.land.clone().setY(0.25), 2.8, '#ff5c86', 0.16, 1.8);
+  slash.ring(path.land, 2.4, '#ff5470', 0.3);
+  shockAt(path.land, 0.75);
+  arcHits(path);
+  G.shake = Math.max(G.shake, 0.16);
+  G.hitstop = Math.max(G.hitstop, 0.025);
+  KICK.v.y -= 1.4;
+  KICK.fovV -= 12;
+  SFX.crack(0.9);
+  SFX.heavy(0.4);
+}
+/** 弧线压到的糰子：沿刃身中线取点，离中线不到半个刃宽（加上糰子半径）就算斩到 */
+function arcHits(path) {
+  const S = QI_LAND_S, N = 36, pts = [], half = [];
+  for (let i = 0; i <= N; i++) {
+    const u = i / N, w = QI_W * Math.pow(Math.max(0, Math.cos((u - 0.5) * Math.PI)), 0.8);
+    pts.push(qiEdge(path.qi, u, new V3(), 0.5));
+    half.push(w * 0.5 * S);
+  }
+  for (const e of enemies()) {
+    if (path.hit.has(e) || !e.alive) continue;
+    const c = e.group.position;
+    let best = Infinity, bi = 0;
+    const contact = new V3();
+    for (let i = 0; i < N; i++) {
+      const a = pts[i], b = pts[i + 1], sx = b.x - a.x, sz = b.z - a.z, L2 = sx * sx + sz * sz;
+      const t = L2 > 1e-8 ? clamp(((c.x - a.x) * sx + (c.z - a.z) * sz) / L2, 0, 1) : 0;
+      const dx = a.x + sx * t - c.x, dz = a.z + sz * t - c.z, d2 = dx * dx + dz * dz;
+      if (d2 < best) {
+        best = d2;
+        bi = i + t;
+        contact.set(a.x + sx * t, 0, a.z + sz * t);
+      }
+    }
+    if (Math.sqrt(best) > e.radius + half[Math.round(bi)] + 0.25) continue;
+    path.hit.add(e);
+    bladeHit(e, path, path.fwd);
+  }
+}
+/* ---- 剑气（新月形的光刃）：飞行时斜着、落地前放平，整片拍在地上 ---- */
 const QI_VS = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }';
 const QI_R = 2.3, QI_W = 0.85, QI_SPAN = 2.4;
-function crescentGeo(R = QI_R, width = QI_W, span = QI_SPAN) {
-  const M = 48, pos = [], uv = [], idx = [];
+function crescentGeo(R = QI_R, width = QI_W, span = QI_SPAN, M = 48) {
+  const pos = [], uv = [], idx = [];
   for (let i = 0; i <= M; i++) {
     const u = i / M, th = (u - 0.5) * span, w = width * Math.pow(Math.max(0, Math.cos((u - 0.5) * Math.PI)), 0.8), c = Math.cos(th), s = Math.sin(th);
     pos.push(c * R, s * R, 0, c * (R - w) - w * 0.4, s * (R - w), 0);
@@ -1320,7 +1363,7 @@ function updateFlower(dt) {
     const m = art.morph === null ? 0 : smooth(0, 0.38, G.time - art.morph);
     ring.u.uMorph.value = m;
     ring.u.uHeat.value = Math.exp(-(G.time - ring.landed) * 4) + 0.9 * Math.sin(Math.PI * m) + (art.formed ? Math.exp(-(G.time - art.formedT) * 3) * 0.8 : 0);
-    ring.u.uA.value = fade * (art.bloom === null ? 1 : 1 - smooth(0, 0.3, G.time - art.bloom));
+    ring.u.uA.value = fade * (art.bloom === null ? 1 : 1 - smooth(0.15, 0.6, G.time - art.bloom));
     ring.u.uT.value = G.time + i * 1.7;
     // 透视：落地后就隔着糰子隐约看得到，变花时更亮
     const since = G.time - ring.landed, formedAge = art.formed ? G.time - art.formedT : -1;
@@ -1351,40 +1394,216 @@ function updateFlower(dt) {
     formFlower();
   }
 }
+/* ---- 收镰 · 千瓣初绽：一朵层层叠叠的玫瑰 ----
+ * 外面四层各五片花瓣（层层错开 36°、越往里越立起来），中心七片螺旋包着的花苞；
+ * 每片花瓣有从根部散开的脉络、丝绸一样的细纹、往外翻卷的边、一圈金色的描边，根部深、边缘浅 */
+const BLOOM_VS = `varying vec2 vUv; varying vec3 vN, vV;
+void main(){
+  vUv = uv;
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vN = mat3(modelMatrix) * normal;
+  vV = cameraPosition - wp.xyz;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}`;
+// 花瓣上的脉络：一条主脉 + 从根部扇形散开的侧脉，越往外分得越细
+const BLOOM_VEIN = `
+float veins(float t, float s){
+  float as = abs(s);
+  float v1 = abs(fract(s * 3.5 + 0.5) - 0.5) * 2.0;
+  float v2 = abs(fract(s * 7.0 + 0.5 + 0.06 * sin(t * 9.0)) - 0.5) * 2.0;
+  float v3 = abs(fract(s * 14.0 + 0.5 + 0.08 * sin(t * 13.0 + s * 5.0)) - 0.5) * 2.0;
+  float a = (1.0 - smoothstep(0.0, 0.1, v1)) * smoothstep(0.04, 0.2, t) * (1.0 - smoothstep(0.7, 0.96, t));
+  float b = (1.0 - smoothstep(0.0, 0.08, v2)) * smoothstep(0.25, 0.5, t) * (1.0 - smoothstep(0.78, 0.97, t)) * 0.6;
+  float c = (1.0 - smoothstep(0.0, 0.07, v3)) * smoothstep(0.5, 0.72, t) * (1.0 - smoothstep(0.84, 0.98, t)) * 0.35;
+  float m = (1.0 - smoothstep(0.0, 0.035, as)) * smoothstep(0.02, 0.12, t) * (1.0 - smoothstep(0.6, 0.92, t));
+  return max(max(a, m), max(b, c));
+}
+float rimDist(float t, float s){ return min((1.0 - t) * 3.0, (1.0 - abs(s)) * 1.5 + (1.0 - smoothstep(0.0, 0.35, t)) * 0.3); }`;
+const BLOOM_FS = `uniform float uA, uT, uDeep, uOpen, uSeed; uniform vec3 uBase, uMid, uTip, uRim; varying vec2 vUv; varying vec3 vN, vV;
+${BLOOM_VEIN}
+void main(){
+  float t = clamp(vUv.y, 0.0, 1.0), s = clamp(vUv.x, 0.0, 1.0) * 2.0 - 1.0;
+  // 颜色：根部深酒红 → 玫红 → 边缘浅粉
+  vec3 col = mix(uBase, uMid, smoothstep(0.0, 0.5, t));
+  col = mix(col, uTip, smoothstep(0.5, 1.0, t) * 0.8);
+  float vn = veins(t, s);
+  col = mix(col, col * vec3(0.45, 0.22, 0.32), vn * 0.6);
+  col += uTip * vn * smoothstep(0.4, 0.9, t) * 0.12;
+  // 丝绸一样的细纹
+  float silk = 0.5 + 0.5 * sin(s * 110.0 + sin(t * 15.0 + uSeed) * 2.5);
+  col *= 0.9 + 0.1 * silk;
+  // 光照：双面，包裹漫射 + 天鹅绒一样的掠射光 + 逆光透出来的一点亮
+  vec3 n = normalize(vN + vec3(0.0, 1e-4, 0.0)), v = normalize(vV + vec3(0.0, 1e-4, 0.0));
+  if (!gl_FrontFacing) n = -n;
+  vec3 L = normalize(vec3(0.35, 1.0, 0.5));
+  float nl = dot(n, L);
+  float dif = 0.45 + 0.55 * max(nl, 0.0), thru = max(-nl, 0.0);
+  float fres = pow(clamp(1.0 - abs(dot(n, v)), 0.0, 1.0), 3.0);
+  float occ = mix(0.3, 1.0, smoothstep(0.0, 0.55, t)) * uDeep;
+  col = col * (dif * occ + thru * 0.3) + uTip * fres * 0.3 * uDeep;
+  // 边：一圈浅色的卷边，最外一条细金线，金线上有光点沿着边跑
+  float d = rimDist(t, s);
+  float rim = 1.0 - smoothstep(0.0, 0.09, d), line = 1.0 - smoothstep(0.004, 0.022, d);
+  float glint = pow(max(sin(s * 5.0 + t * 3.0 - uT * 2.6 + uSeed), 0.0), 26.0);
+  col = mix(col, vec3(1.0, 0.82, 0.74), rim * 0.4);
+  col = mix(col, uRim * (0.8 + 1.4 * glint), line * (0.55 + 0.45 * uOpen));
+  gl_FragColor = vec4(col, uA * smoothstep(0.0, 0.006, min(1.0 - t, 1.0 - abs(s))));
+}`;
+// 透视：被糰子挡住的花瓣（尤其是花心）用 GreaterDepth 再画一遍，只剩金边和脉络，忽明忽暗
+const BLOOM_XRAY_FS = `uniform float uA, uT, uX, uSeed; uniform vec3 uRim; varying vec2 vUv; varying vec3 vN, vV;
+${BLOOM_VEIN}
+void main(){
+  float t = clamp(vUv.y, 0.0, 1.0), s = clamp(vUv.x, 0.0, 1.0) * 2.0 - 1.0;
+  float line = 1.0 - smoothstep(0.0, 0.05, rimDist(t, s)), vn = veins(t, s);
+  float flow = 0.5 + 0.5 * sin(t * 11.0 - uT * 4.5 + uSeed);
+  float flick = 0.55 + 0.45 * sin(uT * 7.0 + uSeed * 3.0 + sin(uT * 2.3) * 2.0);
+  vec3 col = mix(vec3(0.3, 0.0, 0.07), uRim, clamp(line * 0.85 + vn * flow * 0.45, 0.0, 1.0));
+  float a = (0.16 + line * 0.75 + vn * 0.4 * flow) * flick * uX * uA;
+  gl_FragColor = vec4(col, clamp(a, 0.0, 0.9));
+}`;
+/** 一片花瓣（沿 +x 伸出去）：R 长度、hw 半张角；cup 往上兜、curl 两侧往上卷、roll 边缘往外翻 */
+function petalGeo(R, hw, o) {
+  const rows = 28, cols = 32, pos = [], uv = [], idx = [];
+  for (let i = 0; i <= rows; i++) {
+    const t = i / rows;
+    // 宽度：根部是窄窄的瓣爪，往上很快张开，顶上圆、正中一点点心形的凹
+    const wid = 0.22 + 0.78 * Math.pow(Math.sin((Math.min(1, t * 1.3) * Math.PI) / 2), 0.75);
+    for (let j = 0; j <= cols; j++) {
+      const s = (j / cols) * 2 - 1, ss = s * s, a = s * hw * wid;
+      const top = 1 - 0.15 * ss - 0.045 * Math.exp(-ss * 28) + 0.015 * Math.sin(s * 11 + o.seed);
+      const r = (o.base + (1 - o.base) * t) * R * (t > 0.6 ? lerp(1, top, (t - 0.6) / 0.4) : 1);
+      const rollT = smooth(0.68, 1, t), rollS = smooth(0.62, 1, Math.abs(s));
+      let y = R * (o.cup * t * t + o.curl * ss * Math.sin(t * Math.PI * 0.9));
+      y -= R * o.roll * (rollT * rollT * (0.7 + 0.3 * ss) + 0.55 * rollS * rollS * t);
+      y += R * o.wave * Math.sin(s * 6.5 + t * 4 + o.seed) * t * t;
+      // 一边高一边低：相邻两片花瓣交叠时一片稳稳压着另一片（风车一样），不会互相闪
+      y += R * 0.012 * s * t;
+      pos.push(r * Math.cos(a), y, r * Math.sin(a));
+      uv.push(j / cols, t);
+      if (i && j) {
+        const n = i * (cols + 1) + j;
+        idx.push(n - cols - 2, n - cols - 1, n, n - cols - 2, n, n - 1);
+      }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+// 由外到内：长度比例、半张角、每层片数、起始转角、开好时立起的角度、形状、颜色（根 / 中 / 边）、开的先后
+const BLOOM_LAYERS = [
+  { k: 1, hw: 0.7, n: 5, rot: 0, tilt: 0.07, cup: 0.05, curl: 0.045, roll: 0.03, wave: 0.006, base: 0.08, deep: 1, delay: 0, cols: [0x8a1640, 0xe8526f, 0xffc8bc] },
+  { k: 0.78, hw: 0.72, n: 5, rot: Math.PI / 5, tilt: 0.3, cup: 0.07, curl: 0.07, roll: 0.035, wave: 0.008, base: 0.08, deep: 0.92, delay: 0.07, cols: [0x7a1239, 0xe44d72, 0xffc6bc] },
+  { k: 0.57, hw: 0.76, n: 5, rot: 0.14, tilt: 0.55, cup: 0.1, curl: 0.1, roll: 0.04, wave: 0.01, base: 0.09, deep: 0.82, delay: 0.14, cols: [0x6a0c30, 0xd13a63, 0xffb2b0] },
+  { k: 0.39, hw: 0.8, n: 5, rot: Math.PI / 5 + 0.16, tilt: 0.82, cup: 0.13, curl: 0.14, roll: 0.045, wave: 0.01, base: 0.1, deep: 0.72, delay: 0.2, cols: [0x5a0828, 0xbd2854, 0xff9ea4] },
+];
+const BLOOM_OPEN = 0.46, BLOOM_HOLD = 1.05;
+const easeBack = (u) => 1 + 2.2 * (u - 1) ** 3 + 1.2 * (u - 1) ** 2;
 function openRose() {
   const art = roseArt;
   if (!art || art.bloom !== null) return;
   art.bloom = G.time;
-  art.expires = G.time + 1.3;
-  const pos = [], col = [], idx = [], rows = 18, cols = 32;
-  for (let i = 0; i <= rows; i++)
-    for (let j = 0; j <= cols; j++) {
-      const t = i / rows, u = (j / cols) * 2 - 1, a = (u * Math.PI) / 5, r = t * art.radius * petalRadius(a);
-      const fold = Math.sin(t * Math.PI) * (0.45 + 0.38 * u * u) + 0.27 * t * t * (1 + 0.6 * Math.cos(u * 5));
-      pos.push(r * Math.cos(a), fold, r * Math.sin(a));
-      const c = new THREE.Color(0xa42353).lerp(new THREE.Color(0xff809e), t * 0.83).lerp(new THREE.Color(0xffdcc1), Math.pow(t, 11) * 0.94);
-      col.push(c.r, c.g, c.b);
-      const n = i * (cols + 1) + j;
-      if (i && j) idx.push(n - cols - 2, n - cols - 1, n, n - cols - 2, n, n - 1);
-    }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  geo.setIndex(idx);
-  geo.computeVertexNormals();
-  for (let i = 0; i < 5; i++) {
+  art.expires = G.time + BLOOM_HOLD + 1.0;
+  art.bloomFx = { peak: false, layer: -1 };
+  const R = art.radius, rim = new THREE.Color(2.7, 1.95, 1.35);
+  const addPetal = (geo, L, ang, o) => {
     const pivot = new THREE.Group();
-    pivot.rotation.y = (i * Math.PI * 2) / 5;
+    pivot.rotation.y = ang;
+    pivot.position.y = 0.11 + o.layer * 0.03;
     art.group.add(pivot);
-    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, depthWrite: false }));
-    pivot.position.y = 0.11;
+    const seed = rr(0, 6.28), cols = L.cols.map((c) => new THREE.Color(c));
+    const u = { uA: { value: 1 }, uT: { value: 0 }, uDeep: { value: L.deep }, uOpen: { value: 0 }, uSeed: { value: seed }, uBase: { value: cols[0] }, uMid: { value: cols[1] }, uTip: { value: cols[2] }, uRim: { value: rim }, uX: { value: 0 } };
+    const mesh = new THREE.Mesh(geo, new THREE.ShaderMaterial({ uniforms: u, vertexShader: BLOOM_VS, fragmentShader: BLOOM_FS, transparent: true, side: THREE.DoubleSide }));
     mesh.renderOrder = 7;
     mesh.visible = false;
+    mesh.position.x = o.off || 0;
     pivot.add(mesh);
-    art.petals.push({ petal: mesh, delay: i * 0.018 });
+    const xr = new THREE.Mesh(geo, new THREE.ShaderMaterial({ uniforms: u, vertexShader: BLOOM_VS, fragmentShader: BLOOM_XRAY_FS, transparent: true, depthWrite: false, depthFunc: THREE.GreaterDepth, side: THREE.DoubleSide }));
+    xr.renderOrder = 6;
+    xr.visible = false;
+    mesh.add(xr);
+    art.petals.push({ mesh, xr, u, tilt: L.tilt, closed: o.closed ?? 1.45, delay: L.delay + (o.jit || 0), len: R * L.k, off: o.off || 0, layer: o.layer, seed, spin: rnd() < 0.5 ? -1 : 1 });
+  };
+  BLOOM_LAYERS.forEach((L, li) => {
+    const geo = petalGeo(R * L.k, L.hw, { ...L, seed: li * 1.7 });
+    for (let i = 0; i < L.n; i++) addPetal(geo, L, L.rot + (i * Math.PI * 2) / L.n, { layer: li, jit: i * 0.012 });
+  });
+  // 花心：七片小花瓣按黄金角一圈圈螺旋包起来，越里越小、越立
+  for (let i = 0; i < 7; i++) {
+    const f = i / 6, L = { k: lerp(0.24, 0.13, f), hw: lerp(0.95, 1.15, f), tilt: lerp(1.18, 1.42, f), cup: 0.16, curl: 0.2, roll: lerp(0.03, 0.01, f), wave: 0.006, base: 0.05, deep: lerp(0.66, 0.52, f), delay: 0.26 + 0.025 * i, cols: [0x4a0520, 0xa31a46, 0xf58394] };
+    addPetal(petalGeo(R * L.k, L.hw, { ...L, seed: 9 + i }), L, 0.4 + i * 2.39996, { layer: 4, off: R * 0.018 * (1 - f), closed: 1.52 });
   }
+  // 花下一圈影子，把花从粉色的地面上托出来
+  const shadow = new THREE.Mesh(new THREE.CircleGeometry(R * 1.1, 96).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
+    uniforms: { uA: { value: 0 }, uR: { value: R * 1.1 } },
+    vertexShader: 'varying vec2 vP; void main(){ vP = position.xz; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: `uniform float uA; uniform float uR; varying vec2 vP;
+void main(){ float r = length(vP) / uR; gl_FragColor = vec4(0.07, 0.0, 0.02, uA * 0.42 * (1.0 - smoothstep(0.55, 1.0, r))); }`,
+    transparent: true, depthWrite: false,
+  }));
+  shadow.position.y = 0.02;
+  shadow.renderOrder = 5;
+  art.group.add(shadow);
+  art.bloomShadow = shadow;
 }
-// 花开之后 0.3 秒引爆：整朵花炸开、地面沿五个花瓣裂开，所有糰子被掀起来
+/** 花开的过程：一层层由外往里打开，开足了轻轻呼吸，花上闪着细碎的光、花心飘起金粉；BLOOM_HOLD 秒后引爆 */
+function updateBloom(dt) {
+  const art = roseArt, age = G.time - art.bloom, R = art.radius, center = art.group.position;
+  if (age >= BLOOM_HOLD && art.burst === null) detonateRose(art);
+  const blast = art.burst === null ? 0 : clamp((G.time - art.burst) / 0.55, 0, 1), fx = art.bloomFx;
+  art.bloomShadow.material.uniforms.uA.value = smooth(0, 0.4, age) * (1 - blast);
+  for (const P of art.petals) {
+    const a = age - P.delay, open = smooth(0, BLOOM_OPEN, a), grow = smooth(0, BLOOM_OPEN * 0.7, a);
+    P.mesh.visible = a > 0 && blast < 1;
+    P.xr.visible = P.mesh.visible;
+    const breathe = 0.022 * Math.sin(G.time * 3.1 + P.seed) * open;
+    P.mesh.rotation.z = lerp(P.closed, P.tilt, easeBack(open)) + breathe - blast * (0.5 + P.tilt * 0.6);
+    P.mesh.rotation.x = blast * blast * P.spin * 1.6;
+    const sc = 0.12 + 0.88 * grow;
+    P.mesh.scale.set(sc * (1 + 0.15 * blast), (0.25 + 0.75 * grow) * (1 - 0.5 * blast), sc * (1 + 0.15 * blast));
+    P.mesh.position.y = blast * (2.2 - 1.6 * blast) * (1 + P.layer * 0.25);
+    P.mesh.position.x = P.off + P.len * 0.5 * blast;
+    P.u.uA.value = (1 - blast) * smooth(0, 0.08, a);
+    P.u.uT.value = G.time;
+    P.u.uOpen.value = open;
+    P.mesh.material.depthWrite = blast === 0;
+    // 透视：花心埋在糰子底下，隔着身体看得到金边和脉络
+    P.u.uX.value = (0.55 + 0.35 * Math.exp(-Math.max(0, age - 0.75) * 2)) * open;
+  }
+  if (!(dt > 0) || blast > 0) return;
+  // 每一层开始打开时，沿着它的边扬起一圈光点和花瓣
+  const li = BLOOM_LAYERS.findIndex((L, i) => i > fx.layer && age >= L.delay);
+  if (li >= 0) {
+    fx.layer = li;
+    const L = BLOOM_LAYERS[li], r = R * L.k * 0.5;
+    sparks.ring(center.clone().setY(0.4 + li * 0.5), 40, { normal: new V3(0, 1, 0), r0: r * 0.3, speed: [3, 7], colors: ['#fff1e0', '#ffc2d2', '#ff8eae', '#ffd08a'], lift: 1.2, size: 0.045, stretch: 0.04, life: [0.3, 0.6], drag: 2.4 });
+    SFX.swing(0.6 + li * 0.15);
+  }
+  // 开足的一刻：花心一道光、外缘一圈光环
+  if (!fx.peak && age >= 0.78) {
+    fx.peak = true;
+    slash.flash(center.clone().setY(1.2), 4.5, '#ffb3c6', 0.28, 1.6);
+    slash.ring(center, R * 1.08, '#ffe2bf', 0.4);
+    shockAt(center, 0.6);
+    sparks.burst(center.clone().setY(0.6), 40, { dir: new V3(0, 1, 0), spread: 0.12, speed: [6, 14], colors: ['#fff1e6', '#ffd08a', '#ffc2d2'], i: 4, size: [0.03, 0.055], life: [0.4, 0.8], stretch: 0.08, drag: 1.6 });
+    SFX.heavy(0.35);
+  }
+  // 花瓣上一闪一闪的细碎光点（像露水），花心不停飘起金粉
+  const opened = smooth(0, 0.5, age);
+  for (let j = 0; j < 7 * opened; j++) {
+    const ang = rnd() * Math.PI * 2, d = R * Math.sqrt(rr(0.04, 0.85)) * petalRadius(ang);
+    sparks.emit(center.clone().add(new V3(Math.cos(ang) * d, rr(0.3, 0.9) + (1 - d / R) * 1.6, Math.sin(ang) * d)), new V3(rr(-0.1, 0.1), rr(0.1, 0.4), rr(-0.1, 0.1)), { color: pick(['#fff6ea', '#ffe2b8', '#ffc9d6']), i: rr(3, 4.4), size: rr(0.02, 0.04), life: rr(0.18, 0.4), drag: 2 });
+  }
+  for (let j = 0; j < 3; j++) {
+    const ang = rnd() * Math.PI * 2, d = R * rr(0, 0.12);
+    sparks.emit(center.clone().add(new V3(Math.cos(ang) * d, rr(1, 2.2), Math.sin(ang) * d)), new V3(rr(-0.4, 0.4), rr(1, 2.6), rr(-0.4, 0.4)), { color: pick(['#ffd08a', '#ffe9c4', '#ffb070']), i: rr(2.8, 3.8), size: rr(0.025, 0.04), life: rr(0.8, 1.5), drag: 0.8, g: -0.3 });
+  }
+  if (rnd() < 0.35 * opened) rose.emitPetal(center.clone().add(new V3(rr(-1, 1) * R * 0.5, rr(0.5, 1.5), rr(-1, 1) * R * 0.5)), new V3(rr(-0.6, 0.6), rr(0.8, 1.8), rr(-0.6, 0.6)), { life: rr(1.2, 2), drag: 1.4, g: 0.25, size: rr(0.6, 0.85) });
+}
+// 花开足之后引爆：整朵花炸开、地面沿五个花瓣裂开，所有糰子被掀起来
 function detonateRose(art) {
   art.burst = G.time;
   const center = art.group.position.clone(), r = art.radius;
@@ -1414,58 +1633,16 @@ function detonateRose(art) {
   SFX.heavy(1.5);
   SFX.crack(1.4);
 }
-/** 路径上进度 p（0–1）处的地面点；返回所在线段的切线 */
-function strokeAt(path, p, out) {
-  const n = path.points.length, f = p * (n - 1), i = Math.min(n - 2, Math.floor(f)), a = path.points[i], b = path.points[i + 1];
-  out.set(lerp(a[0], b[0], f - i), 0.018, lerp(a[1], b[1], f - i)).add(roseArt.group.position);
-  return new V3(b[0] - a[0], 0, b[1] - a[1]).normalize();
-}
-// 起笔：剑气砸进地面
-function strokeSlam(path, at, tangent) {
-  const k = 1;
-  gfx.puff(at.clone().setY(0.25), { size: 1.8 * k, life: 0.8 });
-  gfx.debris(at, Math.round(14 * k), { dir: tangent.clone().negate(), spread: 1, speed: [2, 5], up: [3, 6.5], size: [0.04, 0.13], r0: 0.2 });
-  sparks.burst(at.clone().setY(0.1), Math.round(50 * k), { dir: new V3(0, 1, 0), spread: 0.85, speed: [3, 10], colors: PC.gold.concat(PC.hot), i: 4.8, size: [0.03, 0.06], life: [0.2, 0.45], stretch: 0.045, drag: 3, g: 4 });
-  slash.ring(at, 1.7 * k, '#ffb08a', 0.26);
-  // 落地冲击：贴地一圈气浪、一根冲天的光柱、炸开的花瓣
-  slash.ring(at, 3.4 * k, '#ff5470', 0.4);
-  slash.flash(at.clone().setY(0.2), 2.4, '#ff5c86', 0.16, 1.7);
-  sparks.ring(at.clone().setY(0.12), 56, { normal: new V3(0, 1, 0), r0: 0.4, speed: [7, 13], colors: PC.rose.concat(PC.gold, PC.hot), lift: 1.4, size: 0.05, stretch: 0.06, life: [0.25, 0.45], drag: 3.2 });
-  sparks.burst(at.clone().setY(0.2), 16, { dir: new V3(0, 1, 0), spread: 0.1, speed: [9, 16], colors: ['#ff7a9a', '#ff3a6a', '#c8123f'], i: 3.6, size: [0.03, 0.05], life: [0.18, 0.32], stretch: 0.1, drag: 2.2 });
-  for (let j = 0; j < 8; j++) gfx.puff(at.clone().add(new V3(Math.cos(j * 0.785) * 0.9, 0.25, Math.sin(j * 0.785) * 0.9)), { size: 1.2, life: 0.7, opacity: 0.35, vel: new V3(Math.cos(j * 0.785) * 3, 0.4, Math.sin(j * 0.785) * 3) });
-  for (let j = 0; j < 14; j++) rose.emitPetal(at.clone().add(new V3(rr(-0.5, 0.5), 0.3, rr(-0.5, 0.5))), new V3(rr(-4, 4), rr(3, 6), rr(-4, 4)), { life: rr(1, 1.8), drag: 1.6 });
-  {
-    const last = path.points[path.points.length - 1], first = path.points[0];
-    const along = new V3(last[0] - first[0], 0, last[1] - first[1]);
-    gfx.crack(at, along.clone().normalize(), { len: along.length() + 0.6, width: 2.2, r0: 0.9, reveal: 0.24, heat: 2.2, life: 7.5, decay: 0.55 });
-  }
-  G.shake = Math.max(G.shake, 0.14 * k);
-  shockAt(at, 0.7);
-  G.hitstop = Math.max(G.hitstop, 0.02 * k);
-  KICK.v.y -= 1.3 * k;
-  KICK.fovV -= 12 * k;
-  SFX.crack(0.9 * k);
-}
-// 收笔：剑气从地里犁出去，土块往前飞
-function strokeGouge(path, at, tangent) {
-  gfx.debris(at, 22, { dir: tangent, spread: 0.55, speed: [3, 8], up: [3, 7.5], size: [0.05, 0.17], r0: 0.2 });
-  gfx.puff(at.clone().setY(0.3), { size: 2.2, life: 1, vel: tangent.clone().multiplyScalar(2.2) });
-  sparks.burst(at.clone().setY(0.12), 56, { dir: tangent.clone().setY(0.55).normalize(), spread: 0.5, speed: [5, 13], colors: PC.gold.concat(PC.hot), i: 5, size: [0.03, 0.06], life: [0.25, 0.5], stretch: 0.05, drag: 3, g: 5 });
-  G.shake = Math.max(G.shake, 0.17);
-  KICK.v.addScaledVector(tangent, 1.5);
-  SFX.crack(1);
-}
-// 剑气划进糰子：从接触的那一侧切进去、顺着剑气走的方向把它推开
-function bladeHit(e, path, tangent) {
+// 剑气斩进糰子：从弧线压下来的那一侧切进去、顺着剑气飞的方向把它推开
+function bladeHit(e, path, dir) {
   const c = ePos(e), k = e.minion ? 0.8 : 1;
-  const contact = c.clone().addScaledVector(tangent, -e.radius * 0.72);
+  const contact = c.clone().addScaledVector(dir, -e.radius * 0.72);
   contact.y = Math.max(0.35, c.y * 0.75);
-  dealDamage(path.dmg, 's', path.power * k, { enemy: e, from: contact.clone().addScaledVector(tangent, -2), contact, knock: tangent, cutDir: tangent.clone().setY(0.3).normalize(), at: c.clone().add(new V3(0, 0.6, 0)), stop: e.minion ? 0.05 : undefined });
+  dealDamage(path.dmg, 's', path.power * k, { enemy: e, from: contact.clone().addScaledVector(dir, -2), contact, knock: dir, cutDir: dir.clone().setY(0.3).normalize(), at: c.clone().add(new V3(0, 0.6, 0)), stop: e.minion ? 0.05 : undefined });
   slash.flash(contact, 2.2 * k, '#ff5470', 0.16, 1.7);
-  sparks.burst(contact, Math.round(44 * k), { dir: tangent, spread: 0.7, speed: [5, 14], colors: PC.blood.concat(PC.hot), i: 4.8, size: [0.03, 0.07], life: [0.25, 0.55], stretch: 0.04, drag: 3, g: 3 });
-  for (let i = 0; i < 8 * k; i++) rose.emitPetal(contact.clone(), tangent.clone().multiplyScalar(rr(2, 5)).add(rv(1.5)).add(new V3(0, 1.5, 0)), { life: rr(1, 1.8), drag: 1.5 });
+  sparks.burst(contact, Math.round(44 * k), { dir, spread: 0.7, speed: [5, 14], colors: PC.blood.concat(PC.hot), i: 4.8, size: [0.03, 0.07], life: [0.25, 0.55], stretch: 0.04, drag: 3, g: 3 });
+  for (let i = 0; i < 8 * k; i++) rose.emitPetal(contact.clone(), dir.clone().multiplyScalar(rr(2, 5)).add(rv(1.5)).add(new V3(0, 1.5, 0)), { life: rr(1, 1.8), drag: 1.5 });
   G.shake = Math.max(G.shake, 0.16 + 0.06 * path.power);
-  path.drag = e.minion ? 0.05 : 0.09; // 刃在肉里走得慢一些
 }
 // 镰刀四段在空中滑行时：身后拖一串花瓣和细碎的光，速度越快越多，像舞裙带起的风
 const grace = { prev: null, acc: 0 };
@@ -1647,52 +1824,19 @@ function updateRose(dt) {
     dismissRose();
     return;
   }
-  const fade = clamp((art.expires - G.time) / 0.65, 0, 1), end = new V3(), q = new THREE.Quaternion(), q2 = new THREE.Quaternion();
-  // 十字两笔在花纹成形时淡出
+  const fade = clamp((art.expires - G.time) / 0.65, 0, 1), q = new THREE.Quaternion();
+  // 两道弧痕在花纹成形时淡出
   const crossA = fade * (art.morph == null ? 1 : 1 - smooth(0, 0.4, G.time - art.morph));
   for (const path of art.paths) {
-    // 进度按帧累加：剑气在糰子身体里时走得慢（拖刀感），顿帧时 dt = 0 整个停住
-    if (G.time >= path.start) path.u += (dt / path.duration) * (path.drag > 0 ? 0.3 : 1);
-    path.drag = Math.max(0, path.drag - dt);
-    const raw = G.time < path.start ? (G.time - path.start) / path.duration : path.u;
-    const p = strokeEase(clamp(raw, 0, 1)), shown = Math.floor(p * (path.points.length - 1));
-    for (const mesh of path.layers) {
-      mesh.geometry.setDrawRange(0, shown * 6);
-      mesh.material.opacity = crossA;
-    }
-    // 灼痕跟着剑气头走；收笔之后慢慢冷却
-    path.heat.visible = raw >= 0;
-    if (raw >= 0) {
-      const hu = path.heat.material.uniforms;
-      hu.uHead.value = p;
-      hu.uT.value = G.time;
-      hu.uA.value = crossA * (path.endT === null ? 1 : Math.exp(-(G.time - path.endT) * 1.6));
-    }
     if (G.time < path.launch) continue;
-    const tangent = strokeAt(path, p, end);
     // ---- 空中大斩：剑气离开镰刃 ----
-    if (!path.qi) {
-      path.qi = makeQi();
-      path.from = stick.J.tip.clone();
-      const dir = end.clone().sub(path.from).normalize();
-      slash.flash(path.from, 3.4, '#ff5470', 0.2, 2);
-      slash.flash(path.from, 1.4, '#fff0e6', 0.1, 2.6);
-      sparks.burst(path.from, 46, { speed: [3, 9], colors: PC.blood.concat(PC.hot, PC.gold), i: 4.6, size: [0.03, 0.06], life: [0.2, 0.45], stretch: 0.04, drag: 3 });
-      // 出刃的一圈气浪：垂直于剑气飞出去的方向炸开
-      sparks.ring(path.from, 40, { normal: dir, r0: 0.25, speed: [6, 11], colors: PC.rose.concat(PC.gold), lift: 0, size: 0.05, stretch: 0.06, life: [0.18, 0.32], drag: 3.5 });
-      sparks.burst(path.from, 22, { dir, spread: 0.25, speed: [10, 18], colors: PC.hot.concat(PC.gold), i: 5, size: [0.03, 0.05], life: [0.12, 0.22], stretch: 0.08, drag: 2.5 });
-      for (let j = 0; j < 10; j++) rose.emitPetal(path.from.clone().add(rv(0.4)), dir.clone().multiplyScalar(rr(3, 7)).add(rv(2.2)), { life: rr(0.9, 1.6), drag: 1.8 });
-      G.shake = Math.max(G.shake, 0.08);
-      KICK.fovV -= 6;
-      SFX.swing(2.2);
-    }
-    if (raw < 0) {
-      // 飞行：从镰刃射向起笔点，越飞越快；快落地时从横着转成竖着
+    if (!path.qi) launchArc(path);
+    if (path.landed === null) {
+      // 飞行：越飞越快、越飞越大，从斜着慢慢放平，整片落到糰子脚下
       const u = clamp((G.time - path.launch) / path.flight, 0, 1), f = u * u * 0.45 + u * 0.55;
-      const pos = path.from.clone().lerp(end, f), dir = end.clone().sub(path.from).normalize();
-      qiQuat(dir, new V3().crossVectors(dir, Y_UP), q);
-      q.slerp(qiQuat(tangent, Y_UP, q2), smooth(0.45, 1, u));
-      placeQi(path.qi, pos, q, 0.55 + 0.45 * u, 0.6 + 0.4 * u);
+      const pos = path.from.clone().lerp(path.land, f), dir = path.land.clone().sub(path.from).normalize();
+      q.copy(path.q0).slerp(path.q1, smooth(0.1, 0.92, u));
+      placeQi(path.qi, pos, q, lerp(0.7, QI_LAND_S, f), 0.65 + 0.35 * u);
       if (dt > 0) {
         for (let j = 0; j < 4; j++) sparks.emit(pos.clone().add(rv(0.4)), dir.clone().multiplyScalar(-4).add(rv(1)), { color: pick(PC.blood.concat(PC.hot)), i: 4.2, size: rr(0.03, 0.05), stretch: 0.03, life: rr(0.15, 0.3), drag: 3 });
         qiWisps(path.qi, dir.clone().negate(), 6, { up: 0.2, petal: 0.45 });
@@ -1703,85 +1847,31 @@ function updateRose(dt) {
           slash.flash(pos, 2.2, '#ff7a9a', 0.1, 1.6);
         }
       }
-      continue;
+      if (u < 1) continue;
+      arcLand(path);
     }
-    if (raw <= 1) {
-      placeQi(path.qi, end, qiQuat(tangent, Y_UP, q), 1.15 + 0.05 * Math.sin(G.time * 70), 1);
-      if (dt > 0 && rnd() < 0.35) slash.flash(end.clone().setY(0.12), 1.1, '#ff3a6a', 0.1, 1.5);
-      if (dt > 0) qiWisps(path.qi, tangent.clone().negate().setY(0.35).normalize(), 5, { up: 1.2, petal: 0.6 });
-    } else {
-      // 划完：剑气离地往前飘、散掉
-      const k = clamp(((raw - 1) * path.duration) / 0.3, 0, 1);
-      const at = end.clone().addScaledVector(tangent, k * 2.4).add(new V3(0, k * 1.5, 0));
-      placeQi(path.qi, at, qiQuat(tangent, Y_UP, q), 1.15 + 0.6 * k, 1 - k);
-      if (dt > 0 && k < 1) qiWisps(path.qi, tangent.clone().setY(0.5).normalize(), Math.round(6 * (1 - k)), { up: 1.5, petal: 0.3 });
-      // 散开的一刻碎成火星和花瓣
-      if (!path.shatter && k >= 0.3) {
-        path.shatter = true;
-        const pt = new V3();
-        for (let j = 0; j < 44; j++) {
-          qiEdge(path.qi, j / 43, pt, rr(0, 0.7));
-          sparks.emit(pt, tangent.clone().multiplyScalar(rr(2, 6)).add(rv(3)).add(new V3(0, rr(1, 3), 0)), { color: pick(PC.rose.concat(PC.gold, PC.hot)), i: rr(3.8, 5), size: rr(0.03, 0.06), stretch: 0.04, life: rr(0.3, 0.6), drag: 2.4, g: 2 });
-          if (j % 3 === 0) rose.emitPetal(pt.clone(), tangent.clone().multiplyScalar(rr(1.5, 4)).add(rv(1.5)).add(new V3(0, rr(1, 2.5), 0)), { life: rr(1, 1.8), drag: 1.4 });
-        }
-        slash.flash(at, 3, '#ff8eae', 0.16, 1.8);
+    // ---- 落地之后：剑气在地上亮一下、往上散成光丝，地上的弧痕从白热冷下来 ----
+    const age = G.time - path.landed, k = clamp(age / 0.42, 0, 1);
+    placeQi(path.qi, path.land.clone().add(new V3(0, k * 0.35, 0)), path.q1, QI_LAND_S * (1 + 0.07 * k), (1 - k) ** 1.6);
+    if (dt > 0 && k < 1) qiWisps(path.qi, path.fwd.clone().multiplyScalar(0.35).setY(1).normalize(), Math.round(7 * (1 - k)), { up: 1.2, petal: 0.35 });
+    if (!path.shatter && k >= 0.4) {
+      path.shatter = true;
+      const pt = new V3();
+      for (let j = 0; j < 40; j++) {
+        qiEdge(path.qi, j / 39, pt, rr(0, 0.7));
+        sparks.emit(pt, path.fwd.clone().multiplyScalar(rr(0.5, 2)).add(rv(1.2)).add(new V3(0, rr(2, 4.5), 0)), { color: pick(PC.rose.concat(PC.gold, PC.hot)), i: rr(3.4, 4.6), size: rr(0.03, 0.055), stretch: 0.03, life: rr(0.35, 0.7), drag: 2.2, g: 1.2 });
+        if (j % 4 === 0) rose.emitPetal(pt.clone().setY(0.3), new V3(rr(-1, 1), rr(1.5, 3), rr(-1, 1)), { life: rr(1, 1.8), drag: 1.4 });
       }
     }
-    if (dt <= 0) continue;
-    // ---- 剑气贴着地面犁过去 ----
-    if (!path.slam) {
-      path.slam = true;
-      strokeSlam(path, end, tangent);
-    }
-    if (raw <= 1) {
-      // 划过的线段扫到糰子就算命中（每笔对每只只算一次）
-      const prev = path.prevTip || end;
-      for (const e of enemies()) {
-        if (path.hit.has(e) || !e.alive) continue;
-        const c = e.group.position, sx = end.x - prev.x, sz = end.z - prev.z, L2 = sx * sx + sz * sz;
-        const t = L2 > 1e-8 ? clamp(((c.x - prev.x) * sx + (c.z - prev.z) * sz) / L2, 0, 1) : 0;
-        const dx = prev.x + sx * t - c.x, dz = prev.z + sz * t - c.z;
-        if (dx * dx + dz * dz > (e.radius + 0.35) ** 2) continue;
-        path.hit.add(e);
-        bladeHit(e, path, tangent);
-      }
-      // 犁沟：火星、土块、尘
-      sparks.emit(end, tangent.clone().multiplyScalar(-8).add(new V3(0, 1.3, 0)), { color: '#ffddba', i: 4, size: 0.07, stretch: 0.085, life: 0.21, drag: 2.4 });
-      sparks.emit(end, tangent.clone().multiplyScalar(-4).add(rv(2)).add(new V3(0, 2.5, 0)), { color: pick(PC.gold.concat(PC.hot)), i: 4.4, size: 0.05, stretch: 0.05, life: 0.3, drag: 2.4, g: 4 });
-      // 两侧掀起的浪（像船头劈开水面）
-      const side = new V3(-tangent.z, 0, tangent.x);
-      for (const sg of [-1, 1])
-        for (let j = 0; j < 2; j++) sparks.emit(end.clone().addScaledVector(side, sg * 0.2), side.clone().multiplyScalar(sg * rr(4, 9)).addScaledVector(tangent, rr(-3, 0)).setY(rr(1.5, 4)), { color: pick(PC.gold.concat(PC.rose)), i: 4.2, size: rr(0.03, 0.05), stretch: 0.05, life: rr(0.22, 0.4), drag: 2.6, g: 6 });
-      // 灼痕上留下慢慢往上飘的余烬
-      for (let j = 0; j < 3; j++) sparks.emit(end.clone().add(new V3(rr(-0.25, 0.25), rr(0.03, 0.2), rr(-0.25, 0.25))), new V3(rr(-0.3, 0.3), rr(0.2, 0.9), rr(-0.3, 0.3)), { color: pick(['#ffd08a', '#ff8a5c', '#ff4d6d', '#ffe9c4']), i: rr(2.6, 4), size: rr(0.025, 0.045), stretch: 0.01, life: rr(0.7, 1.4), drag: 1.2, g: -0.5, delay: rr(0, 0.25) });
-      path.fxT += dt;
-      if (path.fxT > 0.035) {
-        path.fxT = 0;
-        const side = new V3(-tangent.z, 0, tangent.x).multiplyScalar(rnd() < 0.5 ? -1 : 1);
-        gfx.debris(end, 2, { dir: side, spread: 0.8, speed: [1.5, 4], up: [2.5, 5], size: [0.03, 0.09], r0: 0.1 });
-        gfx.puff(end.clone().setY(0.2), { size: 1.1, life: 0.6, opacity: 0.4 });
-      }
-      SFX.scrape(1.2);
-      path.prevTip = end.clone();
-    } else if (!path.gouge) {
-      path.gouge = true;
-      path.endT = G.time;
-      strokeGouge(path, end, tangent);
-    }
+    const mu = path.mark.material.uniforms;
+    mu.uA.value = crossA;
+    mu.uHeat.value = Math.exp(-age * 3.2);
+    mu.uRev.value = smooth(0, 0.07, age) * 1.05;
+    mu.uT.value = G.time;
+    path.mark.visible = crossA > 0.001;
   }
   updateFlower(dt);
-  if (art.bloom === null) return;
-  const age = G.time - art.bloom;
-  if (age >= 0.3 && art.burst === null) detonateRose(art);
-  const blast = art.burst === null ? 0 : clamp((G.time - art.burst) / 0.55, 0, 1);
-  for (const { petal, delay } of art.petals) {
-    const open = smooth(0, 0.26, age - delay);
-    petal.visible = open > 0 && blast < 1;
-    petal.rotation.z = (1 - open) * 1.12 + blast * 0.25;
-    petal.scale.set(0.055 + 0.945 * open, 0.15 + 0.85 * open, 0.07 + 0.93 * open);
-    petal.position.set(art.radius * 0.42 * blast, blast * (1.7 - blast), 0);
-    petal.material.opacity = (1 - blast) * 0.95;
-  }
+  if (art.bloom !== null) updateBloom(dt);
 }
 
 function onEvent(ev) {
@@ -1999,7 +2089,7 @@ function onEvent(ev) {
         beginRose();
         stick.setWeaponMode('scythe');
       }
-      if (ev.stage <= 2) engraveCross(ev.stage);
+      if (ev.stage <= 2) arcSlash(ev.stage);
       else if (ev.stage === 3) etchFlower();
       aerialCamera(ev.stage);
       if (ev.stage >= 2 && stick.pose.root.y > 1) airStep(stick.pose.root.clone(), ev.stage === 3 ? 1.25 : 1);
@@ -2027,7 +2117,7 @@ function onEvent(ev) {
       break;
     }
     case 'roseSlam': {
-      // 收镰俯冲：单膝落地、手掌拍地——这一下把地上的花震开，0.3 秒后引爆
+      // 收镰俯冲：单膝落地、手掌拍地——这一下把地上的花震开，长成一朵玫瑰，开足后引爆
       const R = stick.pose.root.clone().setY(0.06);
       shockAt(R, 1.1);
       gfx.puff(R.clone().setY(0.4), { size: 3.4, life: 1.2 });
