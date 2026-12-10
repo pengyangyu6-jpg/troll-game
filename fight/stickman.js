@@ -71,6 +71,9 @@ const cr = (p0, p1, p2, p3, u) => {
   return 0.5 * (2 * p1 + (-p0 + p2) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u2 + (-p0 + 3 * p1 - 3 * p2 + p3) * u3);
 };
 
+/** 绕糰子（原点）的一点：deg 方位角（从 +x 往 +z 转），r 半径，y 高度 */
+const orbit = (deg, r, y) => [+(Math.cos(deg * DEG) * r).toFixed(3), y, +(Math.sin(deg * DEG) * r).toFixed(3)];
+
 /* ---------- 动作片段 ---------- */
 class Clip {
   constructor(spec, start, ctx) {
@@ -1071,63 +1074,65 @@ export const ACTIONS = {
     ],
   },
   // 镰刀四段都在空中斩，镰刀不碰地：下蹲 / 收势蓄力 → 一瞬间大斩甩出剑气 → 顺势带过 → 收回；剑气落到地上留下痕迹
-  // 第一段：十字 · 起翎 —— 下蹲蹬地跃上半空，举镰拧腰，0.68 秒大斩，剑气落地横着犁过糰子
+  // 身体跟着镰刀走：大斩时整个人顺着刃的方向往前滑一大段，像舞者一样一条腿往后伸直（阿拉贝斯克），再慢慢浮起来收住；
+  // 四段连起来是一条不断的弧线——从起跳点滑过糰子左上方、往后绕再朝镜头滑回来、绕着糰子回旋两圈、最后俯冲落地
+  // 第一段：十字 · 起翎 —— 下蹲蹬地跃上半空，举镰拧腰，0.68 秒大斩，人顺着剑气的方向往前滑
   s1: {
-    dur: 1.3, stage: '十字 · 起翎', trail: [[0.58, 0.82]], keepOut: 0, cancel: 1.0, ghost: [[0.17, 0.42], [0.6, 0.78]], floor: true,
+    dur: 1.3, stage: '十字 · 起翎', trail: [[0.58, 0.82]], keepOut: 0, cancel: 1.0, ghost: [[0.17, 0.42], [0.58, 1.12]], floor: true,
     events: [{ t: 0, type: 'aerialFrame', stage: 1 }, { t: 0.2, type: 'kickoff' }, { t: 1.0, type: 'stage' }],
     keys: [
       { t: 0.12, pos: [-1.3, 0, 5.3], yaw: 'face', rHand: [0.45, 1.0, -0.15], blade: [0.3, -0.45, -0.84], lHand: [-0.3, 1.0, 0.38], lGrip: 0, lMouth: 0, ins: 0, insW: 0, sHold: 0, edge: [0, -1, 0.15], wScale: 1, pelvisH: 0.9, lean: 0.34, twist: -0.25, side: 0, rFoot: [0.36, 0, 0.42], lFoot: [-0.36, 0, -0.36], ease: 'out' },
       { t: 0.22, pos: [-2.9, 1.9, 4.0], yaw: 'face', rHand: [0.4, 2.2, -0.3], blade: [0.2, 0.9, -0.4], lHand: [-0.7, 1.9, -0.2], pelvisH: 1.45, lean: -0.08, twist: -0.35, side: 0.05, rFoot: [0.16, -0.05, -0.2], lFoot: [-0.2, -0.08, -0.3], ease: 'out' },
-      { t: 0.42, pos: [-4.85, 3.3, 2.2], yaw: 'face', rHand: [0.4, 2.66, -0.13], blade: [0.22, 0.89, -0.4], lHand: [-0.92, 2.2, -0.26], twist: -0.5, lean: -0.06, side: 0.07, pelvisH: 1.4, lFoot: [-0.36, 0.37, -0.45], rFoot: [0.19, 0.02, 0.31], ease: 'out' },
-      { t: 0.56, pos: [-5.1, 3.5, 2.0], yaw: 'face', rHand: [0.2, 2.75, -0.45], blade: [-0.1, 0.75, -0.66], lHand: [-0.95, 2.1, -0.1], twist: -0.88, lean: -0.16, lFoot: [-0.4, 0.5, -0.3], rFoot: [0.25, 0.25, 0.4], ease: 'soft' },
-      { t: 0.66, pos: [-5.3, 3.4, 1.85], yaw: 'face', rHand: [0.66, 1.28, 0.48], blade: [0.94, -0.28, 0.25], lHand: [-0.75, 1.7, -0.4], twist: 0.62, lean: 0.22, lFoot: [-0.3, 0.2, -0.5], rFoot: [0.25, 0.45, 0.35], ease: 'in' },
-      { t: 0.8, pos: [-5.2, 3.38, 1.9], yaw: 'face', rHand: [0.45, 1.35, 0.7], blade: [-0.2, -0.6, 0.78], lHand: [-0.8, 1.8, -0.35], twist: 0.8, lean: 0.28, ease: 'out' },
-      { t: 1.05, pos: [-5.05, 3.42, 1.95], yaw: 'face', rHand: [0.25, 1.7, 0.74], blade: [-0.34, -0.48, 0.8], lHand: [-0.71, 1.82, -0.21], twist: -0.1, lean: 0.02, lFoot: [-0.36, 0.37, -0.45], rFoot: [0.19, 0.02, 0.31], ease: 'soft' },
-      { t: 1.3, pos: [-5.05, 3.36, 1.95], yaw: 'face', rHand: [0.53, 1.64, 0.45], blade: [0.57, 0.06, 0.82], lHand: [-0.92, 2.2, -0.26], twist: 0.1, lean: -0.06, ease: 'soft' },
+      { t: 0.42, pos: [-4.7, 3.35, 2.5], yaw: 'face', rHand: [0.4, 2.66, -0.13], blade: [0.22, 0.89, -0.4], lHand: [-0.92, 2.2, -0.26], twist: -0.5, lean: -0.06, side: 0.07, pelvisH: 1.4, lFoot: [-0.36, 0.37, -0.45], rFoot: [0.19, 0.02, 0.31], ease: 'out' },
+      { t: 0.56, pos: [-5.25, 3.68, 1.85], yaw: 'face', rHand: [0.2, 2.75, -0.45], blade: [-0.1, 0.75, -0.66], lHand: [-0.95, 2.1, -0.1], twist: -0.88, lean: -0.16, lFoot: [-0.4, 0.5, -0.3], rFoot: [0.25, 0.25, 0.4], ease: 'soft' },
+      { t: 0.66, pos: [-5.0, 3.36, 1.0], yaw: 'face', rHand: [0.66, 1.28, 0.48], blade: [0.94, -0.28, 0.25], lHand: [-0.75, 1.7, -0.4], twist: 0.62, lean: 0.22, lFoot: [-0.3, 0.3, -0.6], rFoot: [0.25, 0.3, 0.35], ease: 'in' },
+      { t: 0.8, pos: [-4.15, 3.08, 0.25], yaw: 'face', rHand: [0.45, 1.35, 0.7], blade: [-0.2, -0.6, 0.78], lHand: [-0.95, 1.95, -0.45], twist: 0.8, lean: 0.3, lFoot: [-0.22, 0.7, -0.85], rFoot: [0.14, -0.08, 0.22], ease: 'out' },
+      { t: 1.05, pos: [-3.6, 3.3, -0.12], yaw: 'face', rHand: [0.25, 1.7, 0.74], blade: [-0.34, -0.48, 0.8], lHand: [-0.85, 2.15, -0.3], twist: -0.1, lean: 0.08, lFoot: [-0.3, 0.55, -0.7], rFoot: [0.16, -0.04, 0.26], ease: 'soft' },
+      { t: 1.3, pos: [-3.5, 3.5, -0.3], yaw: 'face', rHand: [0.53, 1.64, 0.45], blade: [0.57, 0.06, 0.82], lHand: [-0.92, 2.2, -0.26], twist: 0.1, lean: -0.06, lFoot: [-0.36, 0.37, -0.45], rFoot: [0.19, 0.02, 0.31], ease: 'soft' },
     ],
   },
-  // 第二段：十字 · 交映 —— 再拧一次腰，0.46 秒大斩，剑气落在远处、朝镜头这边犁回来
+  // 第二段：十字 · 交映 —— 往后上方浮起收势，0.46 秒大斩，剑气落在远处、朝镜头这边犁回来；人也跟着朝镜头滑回来
   s2: {
-    dur: 1.15, stage: '十字 · 交映', trail: [[0.36, 0.62]], keepOut: 0, cancel: 0.9, ghost: [[0.3, 0.5]],
+    dur: 1.15, stage: '十字 · 交映', trail: [[0.36, 0.62]], keepOut: 0, cancel: 0.9, ghost: [[0.14, 0.92]],
     events: [{ t: 0, type: 'aerialFrame', stage: 2 }, { t: 0.85, type: 'stage' }],
     keys: [
-      { t: 0.2, pos: [-5.23, 3.6, 0.9], yaw: 'face', rHand: [0.4, 2.66, -0.13], blade: [0.1, 0.88, -0.47], lHand: [-0.92, 2.2, -0.26], lGrip: 0, lMouth: 0, ins: 0, insW: 0, sHold: 0, edge: [0, -1, 0.15], wScale: 1, twist: -0.54, lean: -0.06, side: 0.07, pelvisH: 1.4, lFoot: [-0.36, 0.37, -0.45], rFoot: [0.19, 0.02, 0.31], ease: 'out' },
-      { t: 0.34, pos: [-5.35, 3.85, 0.6], yaw: 'face', rHand: [0.25, 2.8, -0.4], blade: [-0.15, 0.72, -0.68], lHand: [-0.95, 2.1, -0.1], twist: -0.92, lean: -0.16, lFoot: [-0.4, 0.5, -0.3], rFoot: [0.25, 0.25, 0.4], ease: 'soft' },
-      { t: 0.44, pos: [-5.6, 4.0, 0.1], yaw: 'face', rHand: [0.66, 1.28, 0.48], blade: [0.94, -0.3, 0.15], lHand: [-0.75, 1.7, -0.4], twist: 0.66, lean: 0.24, lFoot: [-0.3, 0.2, -0.5], rFoot: [0.25, 0.45, 0.35], ease: 'in' },
-      { t: 0.6, pos: [-5.5, 4.0, -0.3], yaw: 'face', rHand: [0.3, 1.4, 0.75], blade: [-0.35, -0.6, 0.7], lHand: [-0.8, 1.8, -0.35], twist: 0.82, lean: 0.3, ease: 'out' },
-      { t: 0.85, pos: [-5.45, 4.02, -0.5], yaw: 'face', rHand: [0.2, 1.57, 0.81], blade: [-0.5, -0.5, 0.72], lHand: [-0.92, 2.2, -0.26], twist: -0.2, lean: 0.02, lFoot: [-0.36, 0.37, -0.45], rFoot: [0.19, 0.02, 0.31], ease: 'soft' },
-      { t: 1.15, pos: [-5.38, 4.03, -0.48], yaw: 'face', rHand: [0.56, 1.85, 0.27], blade: [0.83, 0.2, 0.5], twist: 0.08, lean: -0.06, ease: 'soft' },
+      { t: 0.2, pos: [-4.0, 3.55, -0.85], yaw: 'face', rHand: [0.4, 2.66, -0.13], blade: [0.1, 0.88, -0.47], lHand: [-0.92, 2.2, -0.26], lGrip: 0, lMouth: 0, ins: 0, insW: 0, sHold: 0, edge: [0, -1, 0.15], wScale: 1, twist: -0.54, lean: -0.06, side: 0.07, pelvisH: 1.4, lFoot: [-0.36, 0.37, -0.45], rFoot: [0.19, 0.02, 0.31], ease: 'out' },
+      { t: 0.34, pos: [-4.45, 3.78, -1.3], yaw: 'face', rHand: [0.25, 2.8, -0.4], blade: [-0.15, 0.72, -0.68], lHand: [-0.95, 2.1, -0.1], twist: -0.92, lean: -0.16, lFoot: [-0.4, 0.5, -0.3], rFoot: [0.25, 0.25, 0.4], ease: 'soft' },
+      { t: 0.44, pos: [-4.4, 3.6, -0.8], yaw: 'face', rHand: [0.66, 1.28, 0.48], blade: [0.94, -0.3, 0.15], lHand: [-0.75, 1.7, -0.4], twist: 0.66, lean: 0.24, lFoot: [-0.3, 0.3, -0.6], rFoot: [0.25, 0.3, 0.35], ease: 'in' },
+      { t: 0.6, pos: [-4.1, 3.4, 0.4], yaw: 'face', rHand: [0.3, 1.4, 0.75], blade: [-0.35, -0.6, 0.7], lHand: [-0.95, 1.95, -0.45], twist: 0.82, lean: 0.32, lFoot: [-0.22, 0.7, -0.85], rFoot: [0.14, -0.08, 0.22], ease: 'out' },
+      { t: 0.85, pos: [-3.95, 3.6, 1.3], yaw: 'face', rHand: [0.2, 1.57, 0.81], blade: [-0.5, -0.5, 0.72], lHand: [-0.88, 2.15, -0.3], twist: -0.2, lean: 0.08, lFoot: [-0.3, 0.55, -0.7], rFoot: [0.16, -0.04, 0.26], ease: 'soft' },
+      { t: 1.15, pos: [-4.05, 3.85, 1.5], yaw: 'face', rHand: [0.56, 1.85, 0.27], blade: [0.83, 0.2, 0.5], lHand: [-0.92, 2.2, -0.26], twist: 0.08, lean: -0.06, lFoot: [-0.36, 0.37, -0.45], rFoot: [0.19, 0.02, 0.31], ease: 'soft' },
     ],
   },
-  // 第三段：高空 · 双环化花 —— 升得更高，镰刀平伸、整个人在空中回旋两圈。每转完一圈甩出一道圆环剑气，
-  // 落到糰子脚下成为一个圆；两个圆随后自己变成五瓣花纹（外圈大花瓣、内圈小花瓣）
+  // 第三段：高空 · 双环化花 —— 升得更高，镰刀平伸、整个人在空中回旋两圈，同时绕着糰子滑过一段弧（像华尔兹）。
+  // 每转完一圈甩出一道圆环剑气，落到糰子脚下成为一个圆；两个圆随后自己变成五瓣花纹（外圈大花瓣、内圈小花瓣）
   s3: {
-    dur: 1.8, stage: '高空 · 双环化花', trail: [[0.36, 1.26]], keepOut: 0, cancel: 1.62, ghost: [[0.4, 1.22]],
+    dur: 1.8, stage: '高空 · 双环化花', trail: [[0.36, 1.26]], keepOut: 0, cancel: 1.62, ghost: [[0.3, 1.5]],
     events: [{ t: 0, type: 'aerialFrame', stage: 3 }, { t: 0.8, type: 'qiRing', k: 1 }, { t: 1.22, type: 'qiRing', k: 2 }, { t: 1.55, type: 'stage' }],
     keys: [
-      { t: 0.22, pos: [-5.15, 5.7, -0.38], yawF: -50, rHand: [0.5, 1.8, -0.4], blade: [0.8, -0.05, -0.6], lHand: [-0.8, 2.0, 0.1], lGrip: 0, lMouth: 0, ins: 0, insW: 0, sHold: 0, edge: [0, -1, 0.15], wScale: 1, twist: -0.7, lean: -0.04, side: 0.05, pelvisH: 1.4, lFoot: [-0.36, 0.37, -0.45], rFoot: [0.19, 0.02, 0.31], ease: 'out' },
-      { t: 0.38, pos: [-5.1, 5.95, -0.45], yawF: 0, rHand: [0.85, 1.55, 0.1], blade: [0.98, -0.18, 0.05], lHand: [-0.85, 1.75, -0.1], twist: 0.15, lean: 0.12, lFoot: [-0.3, 0.45, -0.35], rFoot: [0.25, 0.3, 0.3], ease: 'in' },
-      { t: 0.52, pos: [-5.1, 6.05, -0.5], yawF: 120, ease: 'lin' },
-      { t: 0.66, pos: [-5.12, 6.1, -0.5], yawF: 240, ease: 'lin' },
-      { t: 0.8, pos: [-5.14, 6.12, -0.5], yawF: 360, ease: 'lin' },
-      { t: 0.94, pos: [-5.16, 6.14, -0.48], yawF: 480, ease: 'lin' },
-      { t: 1.08, pos: [-5.18, 6.15, -0.46], yawF: 600, ease: 'lin' },
-      { t: 1.22, pos: [-5.2, 6.12, -0.44], yawF: 720, ease: 'lin' },
-      { t: 1.45, pos: [-5.28, 6.02, -0.3], yawF: 745, rHand: [0.55, 1.6, 0.55], blade: [0.6, -0.45, 0.66], lHand: [-0.85, 2.0, -0.3], twist: 0.45, lean: 0.2, ease: 'out' },
-      { t: 1.8, pos: [-5.4, 5.88, -0.15], yawF: 720, rHand: [0.54, 1.87, 0.42], blade: [0.65, -0.42, 0.63], lHand: [-0.92, 2.2, -0.26], twist: 0.07, lean: -0.06, lFoot: [-0.36, 0.37, -0.45], rFoot: [0.19, 0.02, 0.31], ease: 'soft' },
+      { t: 0.22, pos: orbit(156, 4.6, 5.65), yawF: -50, rHand: [0.5, 1.8, -0.4], blade: [0.8, -0.05, -0.6], lHand: [-0.8, 2.0, 0.1], lGrip: 0, lMouth: 0, ins: 0, insW: 0, sHold: 0, edge: [0, -1, 0.15], wScale: 1, twist: -0.7, lean: -0.04, side: 0.05, pelvisH: 1.4, lFoot: [-0.36, 0.37, -0.45], rFoot: [0.19, 0.02, 0.31], ease: 'out' },
+      { t: 0.38, pos: orbit(151, 4.85, 5.95), yawF: 0, rHand: [0.85, 1.55, 0.1], blade: [0.98, -0.18, 0.05], lHand: [-0.85, 1.75, -0.1], twist: 0.15, lean: 0.12, lFoot: [-0.2, 0.62, -0.8], rFoot: [0.15, -0.05, 0.2], ease: 'in' },
+      { t: 0.52, pos: orbit(146, 4.9, 6.05), yawF: 120, ease: 'lin' },
+      { t: 0.66, pos: orbit(141, 4.92, 6.1), yawF: 240, ease: 'lin' },
+      { t: 0.8, pos: orbit(136, 4.92, 6.12), yawF: 360, ease: 'lin' },
+      { t: 0.94, pos: orbit(131, 4.92, 6.14), yawF: 480, ease: 'lin' },
+      { t: 1.08, pos: orbit(127, 4.92, 6.15), yawF: 600, ease: 'lin' },
+      { t: 1.22, pos: orbit(123, 4.92, 6.12), yawF: 720, ease: 'lin' },
+      { t: 1.45, pos: orbit(120, 4.9, 6.02), yawF: 745, rHand: [0.55, 1.6, 0.55], blade: [0.6, -0.45, 0.66], lHand: [-0.85, 2.0, -0.3], twist: 0.45, lean: 0.2, lFoot: [-0.3, 0.5, -0.65], rFoot: [0.16, -0.04, 0.26], ease: 'out' },
+      { t: 1.8, pos: orbit(118, 4.9, 5.88), yawF: 720, rHand: [0.54, 1.87, 0.42], blade: [0.65, -0.42, 0.63], lHand: [-0.92, 2.2, -0.26], twist: 0.07, lean: -0.06, lFoot: [-0.36, 0.37, -0.45], rFoot: [0.19, 0.02, 0.31], ease: 'soft' },
     ],
   },
-  // 第四段：收镰 · 千瓣初绽 —— 镰刀收起，俯冲单膝落地、手掌拍地；地上的花被震开，0.3 秒后引爆
+  // 第四段：收镰 · 千瓣初绽 —— 镰刀收起，顺着回旋的弧线俯冲、单膝落地、手掌拍地；地上的花被震开，0.3 秒后引爆
   s4: {
-    dur: 1.75, stage: '收镰 · 千瓣初绽', trail: [], keepOut: 0, floor: true,
+    dur: 1.75, stage: '收镰 · 千瓣初绽', trail: [], keepOut: 0, floor: true, ghost: [[0.3, 0.62]],
     events: [{ t: 0, type: 'aerialFrame', stage: 4 }, { t: 0.62, type: 'roseSlam' }, { t: 0.95, type: 'stage' }],
     keys: [
-      { t: 0.14, pos: [-5.35, 6.1, -0.05], yaw: 'face', rHand: [0.67, 1.87, -0.14], blade: [0.91, 0.2, -0.34], lHand: [-0.28, 1.37, 0.29], lGrip: 0, lMouth: 0, ins: 0, insW: 0, sHold: 0, edge: [0, -1, 0.15], twist: -0.26, lean: -0.06, side: 0.07, wScale: 0.5, pelvisH: 1.32, lFoot: [-0.3, 0.55, -0.2], rFoot: [0.25, 0.5, 0.25], ease: 'out' },
-      { t: 0.3, pos: [-5.25, 6.2, 0.1], yaw: 'face', rHand: [-0.2, 1.45, 0.3], blade: [0.9, 0.06, -0.43], lHand: [-0.35, 1.4, 0.3], twist: -0.45, lean: 0.2, wScale: 0.015, pelvisH: 1.2, lFoot: [-0.3, 0.7, -0.1], rFoot: [0.25, 0.65, 0.3], ease: 'soft' },
-      { t: 0.62, pos: [-4.7, 0, 1.6], yaw: 'face', rHand: [0.55, 1.0, 0.35], blade: [0.7, 0.06, 0.72], lHand: [-0.32, 0.08, 0.78], twist: 0.15, lean: 0.55, side: 0, wScale: 0.015, pelvisH: 0.7, rFoot: [0.42, 0, 0.55], lFoot: [-0.3, 0, -0.62], ease: 'in' },
-      { t: 0.74, pos: [-4.7, 0, 1.6], yaw: 'face', lHand: [-0.34, 0.05, 0.8], pelvisH: 0.62, lean: 0.62, ease: 'out' },
-      { t: 1.1, pos: [-4.7, 0, 1.6], yaw: 'face', pelvisH: 0.66, lean: 0.55, ease: 'soft' },
-      { t: 1.45, pos: [-4.65, 0, 1.7], yaw: 'face', rHand: [0.41, 1.28, 0.31], lHand: [-0.4, 1.25, 0.3], pelvisH: 1.18, lean: 0.05, twist: 0, rFoot: [0.3, 0, 0.3], lFoot: [-0.3, 0, -0.3], ease: 'soft' },
+      { t: 0.14, pos: orbit(117, 4.95, 6.08), yaw: 'face', rHand: [0.67, 1.87, -0.14], blade: [0.91, 0.2, -0.34], lHand: [-0.28, 1.37, 0.29], lGrip: 0, lMouth: 0, ins: 0, insW: 0, sHold: 0, edge: [0, -1, 0.15], twist: -0.26, lean: -0.06, side: 0.07, wScale: 0.5, pelvisH: 1.32, lFoot: [-0.3, 0.55, -0.2], rFoot: [0.25, 0.5, 0.25], ease: 'out' },
+      { t: 0.3, pos: orbit(119, 5.05, 6.22), yaw: 'face', rHand: [-0.2, 1.45, 0.3], blade: [0.9, 0.06, -0.43], lHand: [-0.35, 1.4, 0.3], twist: -0.45, lean: 0.2, wScale: 0.015, pelvisH: 1.2, lFoot: [-0.3, 0.7, -0.1], rFoot: [0.25, 0.65, 0.3], ease: 'soft' },
+      { t: 0.62, pos: orbit(134, 4.75, 0), yaw: 'face', rHand: [0.55, 1.0, 0.35], blade: [0.7, 0.06, 0.72], lHand: [-0.32, 0.08, 0.78], twist: 0.15, lean: 0.55, side: 0, wScale: 0.015, pelvisH: 0.7, rFoot: [0.42, 0, 0.55], lFoot: [-0.3, 0, -0.62], ease: 'in' },
+      { t: 0.74, pos: orbit(134, 4.75, 0), yaw: 'face', lHand: [-0.34, 0.05, 0.8], pelvisH: 0.62, lean: 0.62, ease: 'out' },
+      { t: 1.1, pos: orbit(134, 4.75, 0), yaw: 'face', pelvisH: 0.66, lean: 0.55, ease: 'soft' },
+      { t: 1.45, pos: orbit(133, 4.85, 0), yaw: 'face', rHand: [0.41, 1.28, 0.31], lHand: [-0.4, 1.25, 0.3], pelvisH: 1.18, lean: 0.05, twist: 0, rFoot: [0.3, 0, 0.3], lFoot: [-0.3, 0, -0.3], ease: 'soft' },
       { t: 1.75, idle: 'scythe', y: 0, wScale: 0.015 },
     ],
   },

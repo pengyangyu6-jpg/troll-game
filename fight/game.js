@@ -1065,7 +1065,7 @@ function qiWisps(qi, back, n, o = {}) {
 }
 /* ---- 高空 · 双环化花：空中回旋两圈，两道圆环剑气落到地上，再自己变成五瓣花纹 ---- */
 const MORPH_VS = `attribute float aAng; attribute float aSide;
-uniform float uRc, uRp, uRot, uMorph, uW; varying float vSide;
+uniform float uRc, uRp, uRot, uMorph, uW; varying float vSide, vAng;
 float petal(float a){ return 0.69 + 0.31 * pow(max(0.5 + 0.5 * cos(5.0 * a), 1e-5), 0.74); }
 vec2 P(float a){ return vec2(cos(a), sin(a)) * mix(uRc, uRp * petal(a - uRot), uMorph); }
 void main(){
@@ -1073,6 +1073,7 @@ void main(){
   vec2 n = normalize(vec2(-t.y, t.x) + 1e-6);
   p += n * aSide * uW;
   vSide = aSide;
+  vAng = aAng;
   gl_Position = projectionMatrix * modelViewMatrix * vec4(p.x, 0.0, p.y, 1.0);
 }`;
 const MORPH_FS = `uniform float uA, uHeat; varying float vSide;
@@ -1083,6 +1084,55 @@ void main(){
   col += vec3(1.8, 0.7, 0.8) * uHeat * (1.0 - d);
   gl_FragColor = vec4(col, (1.0 - smoothstep(0.8, 1.0, d)) * uA);
 }`;
+// 透视：花纹被糰子挡住的部分用 GreaterDepth 再画一遍（只画在被挡住的地方），沿线流动、忽明忽暗，像隔着身体若隐若现
+const XRAY_FS = `uniform float uA, uHeat, uT, uX; varying float vSide, vAng;
+void main(){
+  float d = abs(vSide), core = 1.0 - smoothstep(0.0, 0.95, d), hot = 1.0 - smoothstep(0.0, 0.4, d);
+  float flow = 0.5 + 0.5 * sin(vAng * 15.0 - uT * 5.0);
+  float flick = 0.5 + 0.5 * sin(uT * 7.3 + sin(uT * 2.9 + vAng * 2.0) * 2.0);
+  vec3 col = mix(vec3(0.32, 0.0, 0.07), vec3(3.0, 2.2, 1.9), hot * hot * (0.3 + 0.7 * flow) + uHeat * 0.15);
+  float a = core * (0.5 + 0.5 * flow) * (0.45 + 0.55 * flick) * uX * uA * 1.3;
+  gl_FragColor = vec4(col, clamp(a, 0.0, 0.95));
+}`;
+// 光幕：花纹成形时沿着花的轮廓升起一圈薄薄的光，直接穿过糰子的身体；被身体挡住的部分同样用透视画得更淡
+const CURTAIN_VS = `attribute float aAng; attribute float aH;
+uniform float uRc, uRp, uRot, uMorph, uH; varying float vH, vAng;
+float petal(float a){ return 0.69 + 0.31 * pow(max(0.5 + 0.5 * cos(5.0 * a), 1e-5), 0.74); }
+vec2 P(float a){ return vec2(cos(a), sin(a)) * mix(uRc, uRp * petal(a - uRot), uMorph); }
+void main(){
+  vec2 p = P(aAng);
+  vH = aH;
+  vAng = aAng;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(p.x, aH * uH, p.y, 1.0);
+}`;
+const CURTAIN_FS = `uniform float uA, uT, uK, uSee; varying float vH, vAng;
+void main(){
+  float h = clamp(vH, 0.0, 1.0), fade = (1.0 - h) * (1.0 - h) * smoothstep(0.0, 0.06, h);
+  float st = 0.5 + 0.5 * sin(vAng * 46.0 + uT * 2.6); st *= st; st *= st;
+  float rise = 0.65 + 0.35 * sin(vAng * 9.0 - uT * 6.0 + h * 5.0);
+  float flick = 0.5 + 0.5 * sin(uT * 9.0 + vAng * 3.0 + sin(uT * 3.1) * 1.5);
+  vec3 col = mix(vec3(0.34, 0.0, 0.08), vec3(2.4, 1.0, 1.25), st * (1.0 - h) * 0.85);
+  float a = (1.0 - h) * smoothstep(0.0, 0.05, h) * (0.45 + 0.55 * st) * rise * (0.4 + 0.6 * flick) * uA * uK * uSee * 0.95;
+  gl_FragColor = vec4(col, clamp(a, 0.0, 0.8));
+}`;
+function curtainGeo() {
+  const N = 240, ang = [], hh = [], pos = [], idx = [];
+  for (let i = 0; i <= N; i++) {
+    const a = (i / N) * Math.PI * 2;
+    for (const h of [0, 1]) {
+      ang.push(a);
+      hh.push(h);
+      pos.push(0, 0, 0);
+    }
+    if (i < N) idx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('aAng', new THREE.Float32BufferAttribute(ang, 1));
+  g.setAttribute('aH', new THREE.Float32BufferAttribute(hh, 1));
+  g.setIndex(idx);
+  return g;
+}
 function petalRadius(angle) {
   return 0.69 + 0.31 * Math.pow(0.5 + 0.5 * Math.cos(5 * angle), 0.74);
 }
@@ -1113,7 +1163,28 @@ function morphRing(rc, rp, rot, w) {
   mesh.position.y = 0.012;
   mesh.visible = false;
   roseArt.group.add(mesh);
-  return { mesh, u: mat.uniforms, rc, rp, rot, drop: null, landed: null };
+  const u = mat.uniforms;
+  Object.assign(u, { uT: { value: 0 }, uX: { value: 0 } });
+  // 透视的那一遍：和花纹共用同一组形状参数，抬高一点免得和地面抢深度
+  const xr = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: { ...u, uW: { value: w * 1.7 } }, vertexShader: MORPH_VS, fragmentShader: XRAY_FS, transparent: true, depthWrite: false, depthFunc: THREE.GreaterDepth, side: THREE.DoubleSide }));
+  xr.frustumCulled = false;
+  xr.renderOrder = 9;
+  xr.position.y = 0.06;
+  xr.visible = false;
+  roseArt.group.add(xr);
+  // 光幕：正常一遍 + 被挡住的透视一遍（更淡）
+  const cu = { uRc: u.uRc, uRp: u.uRp, uRot: u.uRot, uMorph: u.uMorph, uA: u.uA, uT: u.uT, uH: { value: 0 }, uK: { value: 0 } };
+  const cg = curtainGeo(), curtains = [];
+  for (const [see, func, order] of [[1, THREE.LessEqualDepth, 7], [0.6, THREE.GreaterDepth, 9]]) {
+    const c = new THREE.Mesh(cg, new THREE.ShaderMaterial({ uniforms: { ...cu, uSee: { value: see } }, vertexShader: CURTAIN_VS, fragmentShader: CURTAIN_FS, transparent: true, depthWrite: false, depthFunc: func, side: THREE.DoubleSide }));
+    c.frustumCulled = false;
+    c.renderOrder = order;
+    c.position.y = 0.02;
+    c.visible = false;
+    roseArt.group.add(c);
+    curtains.push(c);
+  }
+  return { mesh, xr, curtains, cu, u, rc, rp, rot, drop: null, landed: null };
 }
 /** 曲线上角度 a 处的点（与着色器一致），m 为变花的进度 */
 function ringPoint(ring, a, m, out = new V3()) {
@@ -1245,6 +1316,16 @@ function updateFlower(dt) {
     ring.u.uMorph.value = m;
     ring.u.uHeat.value = Math.exp(-(G.time - ring.landed) * 4) + 0.9 * Math.sin(Math.PI * m) + (art.formed ? Math.exp(-(G.time - art.formedT) * 3) * 0.8 : 0);
     ring.u.uA.value = fade * (art.bloom === null ? 1 : 1 - smooth(0, 0.3, G.time - art.bloom));
+    ring.u.uT.value = G.time + i * 1.7;
+    // 透视：落地后就隔着糰子隐约看得到，变花时更亮
+    const since = G.time - ring.landed, formedAge = art.formed ? G.time - art.formedT : -1;
+    ring.u.uX.value = smooth(0, 0.2, since) * (0.45 + 0.4 * m + (formedAge >= 0 ? 0.5 * Math.exp(-formedAge * 1.5) : 0));
+    ring.xr.visible = ring.u.uA.value > 0.001;
+    // 光幕：变花时沿着正在弯折的线升起，成形的一刻冲到最高，然后退成一圈淡淡闪烁的光
+    const k = art.morph === null ? 0 : formedAge >= 0 ? 0.28 + 0.72 * Math.exp(-formedAge * 2.2) : 0.85 * m;
+    ring.cu.uK.value = k;
+    ring.cu.uH.value = (i ? 1.6 : 2.2) * (art.morph === null ? 0 : formedAge >= 0 ? 0.8 + 0.35 * Math.exp(-formedAge * 2.5) : 0.25 + 0.75 * m);
+    for (const c of ring.curtains) c.visible = k > 0.001 && ring.u.uA.value > 0.001;
     // 变形时沿着正在弯折的线迸出火星
     if (art.morph !== null && m < 1 && dt > 0)
       for (let j = 0; j < 7; j++) sparks.emit(ringPoint(ring, rnd() * Math.PI * 2, m), new V3(rr(-0.6, 0.6), rr(1.5, 3.5), rr(-0.6, 0.6)), { color: pick(PC.gold.concat(PC.rose)), i: 4, size: 0.045, life: 0.3, drag: 2, g: 3 });
@@ -1370,6 +1451,31 @@ function bladeHit(e, path, tangent) {
   for (let i = 0; i < 8 * k; i++) rose.emitPetal(contact.clone(), tangent.clone().multiplyScalar(rr(2, 5)).add(rv(1.5)).add(new V3(0, 1.5, 0)), { life: rr(1, 1.8), drag: 1.5 });
   G.shake = Math.max(G.shake, 0.16 + 0.06 * path.power);
   path.drag = e.minion ? 0.05 : 0.09; // 刃在肉里走得慢一些
+}
+// 镰刀四段在空中滑行时：身后拖一串花瓣和细碎的光，速度越快越多，像舞裙带起的风
+const grace = { prev: null, acc: 0 };
+function updateGrace(dt) {
+  const on = ['s1', 's2', 's3', 's4'].includes(stick.current);
+  if (!on || !(dt > 0)) {
+    grace.prev = null;
+    return;
+  }
+  const J = stick.J, now = J.pelvis.clone();
+  if (!grace.prev) {
+    grace.prev = now;
+    return;
+  }
+  const vel = now.clone().sub(grace.prev).divideScalar(dt), speed = vel.length();
+  grace.prev = now;
+  if (speed < 1.2 || speed > 60) return;
+  grace.acc += dt * Math.min(speed, 14) * 2.2;
+  const back = vel.clone().normalize().negate();
+  while (grace.acc >= 1) {
+    grace.acc -= 1;
+    const from = pick([J.toeL, J.toeR, J.pelvis, J.chest, J.hL]).clone().add(rv(0.12));
+    rose.emitPetal(from, back.clone().multiplyScalar(rr(0.6, 1.8)).add(rv(0.5)).add(new V3(0, rr(-0.2, 0.4), 0)), { life: rr(0.9, 1.7), drag: 2.2, g: 0.5, size: rr(0.55, 0.85), spin: 0.8 });
+    sparks.emit(from, back.clone().multiplyScalar(rr(1, 3)).add(rv(0.4)), { color: pick(PC.rose.concat(PC.gold)), i: rr(2.4, 3.4), size: rr(0.025, 0.04), stretch: 0.02, life: rr(0.35, 0.7), drag: 2.5, g: 0.6 });
+  }
 }
 function updateRose(dt) {
   const art = roseArt;
@@ -2971,6 +3077,7 @@ function step(rdt) {
   jelly.update(dt);
   if (G.ready) updateMinions(dt);
   updateRose(dt);
+  updateGrace(dt);
   field.update(dt);
   bolts.update(dt);
   elec.update(dt);
