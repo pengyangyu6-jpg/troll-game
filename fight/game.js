@@ -1249,6 +1249,7 @@ function landRing(ring, k) {
     }
   }
   slash.ring(center, ring.rc * 1.06, '#ff9ab4', 0.3);
+  shockAt(center, k === 2 ? 0.9 : 0.7);
   for (const e of inRadius(center, art.radius)) {
     const c = e.group.position, a = Math.atan2(c.z - center.z, c.x - center.x);
     dealDamage(SWORD_DMG.scythe.ring, 's', 0.6, { enemy: e, from: ringPoint(ring, a, 0), cutDir: false, stop: k === 2 ? 0.06 : 0.04 });
@@ -1271,6 +1272,10 @@ function formFlower() {
     }
   slash.ring(center, art.radius * 1.12, '#ffe2bf', 0.42);
   slash.ring(center, art.radius * 0.6, '#ff8eae', 0.3);
+  shockAt(center, 1);
+  // 花心升起一根光柱
+  sparks.burst(center.clone().setY(0.3), 46, { dir: new V3(0, 1, 0), spread: 0.08, speed: [8, 18], colors: ['#fff1e6', '#ffc2d2', '#ff7a9a'], i: 4.2, size: [0.035, 0.06], life: [0.3, 0.6], stretch: 0.12, drag: 1.6 });
+  slash.flash(center.clone().setY(1.6), 5, '#ff8eae', 0.3, 1.6);
   for (const e of inRadius(center, art.radius)) dealDamage(SWORD_DMG.scythe.flower, 's', 0.85, { enemy: e, from: center, cutDir: false, stop: 0.07 });
   G.fxv.flash = Math.max(G.fxv.flash || 0, 0.12);
   G.shake = Math.max(G.shake, 0.24);
@@ -1330,6 +1335,14 @@ function updateFlower(dt) {
     if (art.morph !== null && m < 1 && dt > 0)
       for (let j = 0; j < 7; j++) sparks.emit(ringPoint(ring, rnd() * Math.PI * 2, m), new V3(rr(-0.6, 0.6), rr(1.5, 3.5), rr(-0.6, 0.6)), { color: pick(PC.gold.concat(PC.rose)), i: 4, size: 0.045, life: 0.3, drag: 2, g: 3 });
   });
+  // 花纹上不停升起细小的光点和花瓣，一直到花开
+  if (art.morph !== null && art.bloom === null && dt > 0) {
+    const m = smooth(0, 0.38, G.time - art.morph);
+    for (const ring of art.rings) {
+      for (let j = 0; j < 2; j++) sparks.emit(ringPoint(ring, rnd() * Math.PI * 2, m).add(new V3(0, rr(0, 0.3), 0)), new V3(rr(-0.15, 0.15), rr(0.5, 1.4), rr(-0.15, 0.15)), { color: pick(['#ffe9c4', '#ffd08a', '#ff9ab4', '#ff6f94']), i: rr(2.6, 3.6), size: rr(0.025, 0.045), stretch: 0.01, life: rr(1.0, 1.8), drag: 0.6, g: -0.25 });
+      if (rnd() < 0.25) rose.emitPetal(ringPoint(ring, rnd() * Math.PI * 2, m).setY(0.25), new V3(rr(-0.3, 0.3), rr(1.2, 2.4), rr(-0.3, 0.3)), { life: rr(1.2, 2), drag: 1.4, g: 0.3, size: rr(0.6, 0.85) });
+    }
+  }
   const b = art.rings[1];
   if (art.morph === null && b.landed !== null && (G.time - b.landed >= 0.12 || art.bloom !== null)) art.morph = G.time;
   if (art.morph !== null && !art.formed && (G.time - art.morph >= 0.38 || art.bloom !== null)) {
@@ -1378,6 +1391,7 @@ function detonateRose(art) {
   slash.ring(center, r * 1.32, '#ff8eae', 0.46);
   slash.ring(center, r * 1.06, '#ffe2bf', 0.26);
   slash.ring(center, r * 0.5, '#fff1e0', 0.2);
+  shockAt(center, 1.5);
   for (let i = 0; i < 140; i++) {
     const a = i * 2.399963, rim = r * petalRadius(a), d = rim * (0.24 + 0.73 * Math.sqrt((i + 0.5) / 140));
     const dir = new V3(Math.cos(a), 0, Math.sin(a)), p = center.clone().addScaledVector(dir, d);
@@ -1426,6 +1440,7 @@ function strokeSlam(path, at, tangent) {
     gfx.crack(at, along.clone().normalize(), { len: along.length() + 0.6, width: 2.2, r0: 0.9, reveal: 0.24, heat: 2.2, life: 7.5, decay: 0.55 });
   }
   G.shake = Math.max(G.shake, 0.14 * k);
+  shockAt(at, 0.7);
   G.hitstop = Math.max(G.hitstop, 0.02 * k);
   KICK.v.y -= 1.3 * k;
   KICK.fovV -= 12 * k;
@@ -1476,6 +1491,154 @@ function updateGrace(dt) {
     rose.emitPetal(from, back.clone().multiplyScalar(rr(0.6, 1.8)).add(rv(0.5)).add(new V3(0, rr(-0.2, 0.4), 0)), { life: rr(0.9, 1.7), drag: 2.2, g: 0.5, size: rr(0.55, 0.85), spin: 0.8 });
     sparks.emit(from, back.clone().multiplyScalar(rr(1, 3)).add(rv(0.4)), { color: pick(PC.rose.concat(PC.gold)), i: rr(2.4, 3.4), size: rr(0.025, 0.04), stretch: 0.02, life: rr(0.35, 0.7), drag: 2.5, g: 0.6 });
   }
+}
+/* ---- 腰后两条丝带：镰刀在手时挂在腰后，跟着身体飘（verlet 链，跟随者约束） ---- */
+const RIB_N = 28, RIB_SEG = 0.135;
+const RIB_FS = `uniform float uA, uT; varying vec2 vUv;
+void main(){
+  float u = clamp(vUv.x, 0.0, 1.0), v = clamp(vUv.y, 0.0, 1.0), e = min(v, 1.0 - v) * 2.0;
+  float rim = 1.0 - smoothstep(0.0, 0.35, e);
+  float wave = 0.5 + 0.5 * sin(u * 16.0 - uT * 5.0);
+  vec3 col = mix(vec3(0.26, 0.0, 0.055), vec3(0.8, 0.05, 0.19), wave * (1.0 - u * 0.4));
+  col += vec3(2.4, 1.5, 0.7) * rim * (0.3 + 0.7 * (1.0 - u));
+  float a = (1.0 - u * u) * smoothstep(0.0, 0.12, e + 0.06) * uA;
+  gl_FragColor = vec4(col, clamp(a, 0.0, 0.95));
+}`;
+class Ribbon {
+  constructor(side) {
+    this.side = side;
+    this.P = Array.from({ length: RIB_N }, () => new V3());
+    this.O = this.P.map(() => new V3());
+    this.ok = false;
+    const uv = [], idx = [];
+    for (let i = 0; i < RIB_N; i++) {
+      uv.push(i / (RIB_N - 1), 0, i / (RIB_N - 1), 1);
+      if (i < RIB_N - 1) idx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(RIB_N * 6), 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setIndex(idx);
+    this.mat = new THREE.ShaderMaterial({ uniforms: { uA: { value: 0 }, uT: { value: 0 } }, vertexShader: QI_VS, fragmentShader: RIB_FS, transparent: true, depthWrite: false, side: THREE.DoubleSide });
+    this.mesh = new THREE.Mesh(g, this.mat);
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 3;
+    this.mesh.visible = false;
+    scene.add(this.mesh);
+  }
+  update(dt, anchor, back, alpha) {
+    const P = this.P, O = this.O, t = G.time, sd = this.side;
+    if (!this.ok || P[0].distanceTo(anchor) > 4) {
+      P.forEach((p, i) => {
+        p.copy(anchor).addScaledVector(back, i * RIB_SEG * 0.6);
+        p.y = Math.max(0.03, p.y - i * RIB_SEG * 0.8);
+        O[i].copy(p);
+      });
+      this.ok = true;
+    }
+    if (dt > 0) {
+      const h = Math.min(dt, 1 / 30), h2 = h * h;
+      P[0].copy(anchor);
+      O[0].copy(anchor);
+      for (let i = 1; i < RIB_N; i++) {
+        const p = P[i], o = O[i], fl = Math.sin(t * 7 + i * 0.7 + sd * 2) * 0.9;
+        const vx = (p.x - o.x) * 0.95, vy = (p.y - o.y) * 0.95, vz = (p.z - o.z) * 0.95;
+        o.copy(p);
+        p.x += vx + (back.x * 3.2 - back.z * fl * sd * 1.6) * h2;
+        p.y += vy + (-2.2 + Math.cos(t * 5 + i * 0.9) * 1.6) * h2;
+        p.z += vz + (back.z * 3.2 + back.x * fl * sd * 1.6) * h2;
+        if (p.y < 0.03) p.y = 0.03;
+      }
+      for (let i = 1; i < RIB_N; i++) {
+        const a = P[i - 1], b = P[i], d = b.clone().sub(a), L = d.length() || 1e-4;
+        b.copy(a).addScaledVector(d, RIB_SEG / L);
+      }
+    }
+    // 朝镜头展开，再沿长度拧一拧，像真的绸带在翻
+    const pos = this.mesh.geometry.attributes.position, T = new V3(), view = new V3(), side = new V3(), bi = new V3();
+    for (let i = 0; i < RIB_N; i++) {
+      T.subVectors(P[Math.min(RIB_N - 1, i + 1)], P[Math.max(0, i - 1)]).normalize();
+      view.subVectors(camera.position, P[i]).normalize();
+      side.crossVectors(T, view).normalize();
+      bi.crossVectors(T, side);
+      const th = Math.sin(i * 0.35 - t * 3 + sd) * 0.9, u = i / (RIB_N - 1), w = 0.11 * (1 - 0.4 * u) * Math.min(1, 0.4 + i * 0.3);
+      side.multiplyScalar(Math.cos(th)).addScaledVector(bi, Math.sin(th)).multiplyScalar(w);
+      pos.setXYZ(i * 2, P[i].x - side.x, P[i].y - side.y, P[i].z - side.z);
+      pos.setXYZ(i * 2 + 1, P[i].x + side.x, P[i].y + side.y, P[i].z + side.z);
+    }
+    pos.needsUpdate = true;
+    this.mat.uniforms.uA.value = alpha;
+    this.mat.uniforms.uT.value = t;
+    this.mesh.visible = alpha > 0.01;
+  }
+}
+let ribbons = null, ribbonA = 0;
+function updateRibbons(dt) {
+  if (!ribbons) ribbons = [new Ribbon(-1), new Ribbon(1)];
+  const want = stick.group.visible && (G.scythe || ['scast', 's1', 's2', 's3', 's4'].includes(stick.current)) ? 1 : 0;
+  ribbonA = lerp(ribbonA, want, 1 - Math.exp(-(dt > 0 ? dt : 0) * (want ? 4 : 6)));
+  if (ribbonA < 0.01 && !want) {
+    for (const r of ribbons) {
+      r.mesh.visible = false;
+      r.ok = false;
+    }
+    return;
+  }
+  const yaw = stick.pose.yaw, fwd = new V3(-Math.sin(yaw), 0, -Math.cos(yaw)), right = new V3(-fwd.z, 0, fwd.x), back = fwd.clone().negate();
+  ribbons.forEach((r, k) => {
+    const anchor = stick.J.pelvis.clone().addScaledVector(back, 0.13).addScaledVector(right, r.side * 0.08).add(new V3(0, -0.04, 0));
+    r.update(dt, anchor, back, ribbonA);
+    // 甩得快时，丝带末端散出细碎的光
+    if (dt > 0 && rnd() < 0.25 * ribbonA) {
+      const tail = r.P[RIB_N - 1], prev = r.O[RIB_N - 1];
+      if (tail.distanceTo(prev) / dt > 3) sparks.emit(tail, rv(0.5), { color: pick(PC.gold.concat(PC.rose)), i: 2.8, size: 0.03, life: rr(0.3, 0.6), drag: 2, g: -0.3 });
+    }
+  });
+}
+// 第三段回旋：身边卷起一圈花瓣旋风
+function petalVortex(dt) {
+  if (stick.current !== 's3' || !(dt > 0) || stick.t < 0.34 || stick.t > 1.32) return;
+  const c = stick.J.pelvis;
+  for (let j = 0; j < 3; j++) {
+    const a = stick.t * 15 + j * 2.09 + rr(-0.2, 0.2), r = rr(1.0, 1.6);
+    const dir = new V3(Math.cos(a), 0, Math.sin(a)), tan = new V3(-dir.z, 0, dir.x);
+    const p = c.clone().addScaledVector(dir, r).add(new V3(0, rr(-0.7, 0.9), 0));
+    rose.emitPetal(p, tan.clone().multiplyScalar(rr(5, 8)).addScaledVector(dir, rr(0.5, 1.5)).add(new V3(0, rr(-0.5, 1), 0)), { life: rr(0.7, 1.3), drag: 1.8, g: 0.6, size: rr(0.6, 0.9) });
+    sparks.emit(p, tan.multiplyScalar(rr(6, 10)).addScaledVector(dir, 1), { color: pick(PC.rose.concat(PC.gold)), i: rr(2.6, 3.6), size: 0.035, stretch: 0.05, life: rr(0.2, 0.4), drag: 2.4 });
+  }
+}
+// 在空中踩一步：脚下泛起一圈光的涟漪
+function airStep(at, k = 1) {
+  slash.ring(at, 1.9 * k, '#ff8fab', 0.36, true);
+  slash.ring(at, 1.1 * k, '#ffe6d6', 0.24, true);
+  sparks.ring(at, 30, { normal: new V3(0, 1, 0), r0: 0.3, speed: [3, 6], colors: PC.rose.concat(PC.gold), lift: 0, size: 0.04, stretch: 0.04, life: [0.2, 0.4], drag: 3 });
+  for (let j = 0; j < 8; j++) {
+    const a = rnd() * Math.PI * 2;
+    rose.emitPetal(at.clone().add(new V3(Math.cos(a) * 0.4, 0, Math.sin(a) * 0.4)), new V3(Math.cos(a) * rr(1.5, 3), rr(-1.5, -0.3), Math.sin(a) * rr(1.5, 3)), { life: rr(0.9, 1.5), drag: 1.6 });
+  }
+  SFX.swing(0.8);
+}
+/* ---- 冲击波：画面上以命中点为圆心扩散的一圈折射 ---- */
+G.shock = null;
+function shockAt(pos, k = 1) {
+  G.shock = { t: G.real, pos: pos.clone(), k };
+}
+function updateShock() {
+  const sh = G.shock;
+  if (!sh) {
+    SU.uShock.value = 0;
+    return;
+  }
+  const age = G.real - sh.t, life = 0.6;
+  if (age >= life) {
+    G.shock = null;
+    SU.uShock.value = 0;
+    return;
+  }
+  const c = sh.pos.clone().project(camera);
+  SU.uShockC.value.set(c.x * 0.5 + 0.5, c.y * 0.5 + 0.5);
+  SU.uShockR.value = 0.03 + age * 1.15;
+  SU.uShock.value = sh.k * (1 - age / life) ** 1.5;
 }
 function updateRose(dt) {
   const art = roseArt;
@@ -1839,6 +2002,7 @@ function onEvent(ev) {
       if (ev.stage <= 2) engraveCross(ev.stage);
       else if (ev.stage === 3) etchFlower();
       aerialCamera(ev.stage);
+      if (ev.stage >= 2 && stick.pose.root.y > 1) airStep(stick.pose.root.clone(), ev.stage === 3 ? 1.25 : 1);
       break;
     }
     case 'unfoldRose':
@@ -1853,6 +2017,7 @@ function onEvent(ev) {
       gfx.puff(R.clone().setY(0.3), { size: 2.4, life: 0.9 });
       gfx.debris(R, 14, { speed: [2, 5.5], up: [3, 6.5], size: [0.04, 0.12], r0: 0.5 });
       gfx.crack(R, faceDir(), { len: 0.05, width: 2.6, r0: 1.2, reveal: 0.06, heat: 1.1, life: 5, decay: 1 });
+      shockAt(R, 0.45);
       slash.ring(R, 2.6, '#ff8fab', 0.32);
       sparks.ring(R.clone().setY(0.1), 34, { speed: [4, 7], colors: PC.rose.concat(PC.gold), i: 3.6, size: 0.05, life: [0.25, 0.45], lift: 0.5 });
       G.shake = Math.max(G.shake, 0.15);
@@ -1864,6 +2029,7 @@ function onEvent(ev) {
     case 'roseSlam': {
       // 收镰俯冲：单膝落地、手掌拍地——这一下把地上的花震开，0.3 秒后引爆
       const R = stick.pose.root.clone().setY(0.06);
+      shockAt(R, 1.1);
       gfx.puff(R.clone().setY(0.4), { size: 3.4, life: 1.2 });
       gfx.debris(R, 26, { speed: [3, 8], up: [4, 9], size: [0.05, 0.16], r0: 0.8 });
       for (let i = 0; i < 3; i++) gfx.crack(R, faceDir().applyAxisAngle(new V3(0, 1, 0), -0.9 + 0.9 * i + rr(-0.15, 0.15)), { len: 3.4, width: 2.6, r0: 1.6, reveal: 0.1, heat: 2, life: 6, decay: 0.7 });
@@ -3078,6 +3244,8 @@ function step(rdt) {
   if (G.ready) updateMinions(dt);
   updateRose(dt);
   updateGrace(dt);
+  petalVortex(dt);
+  updateRibbons(dt);
   field.update(dt);
   bolts.update(dt);
   elec.update(dt);
@@ -3125,6 +3293,7 @@ function step(rdt) {
   // 空间扭曲（蓄势）
   G.warp = lerp(G.warp, G.warpOn ? 1 : 0, 1 - Math.exp(-rdt * (G.warpOn ? 2.2 : 9)));
   SU.uWarp.value = G.warp > 0.01 ? G.warp : 0;
+  updateShock();
   if (G.warp > 0.01) {
     const J2 = stick.J, hd = J2.hR.clone().addScaledVector(J2.blade, SCYTHE.head * (J2.wScale || 1)).lerp(J2.tip, 0.4).project(camera);
     SU.uWarpC.value.set(hd.x * 0.5 + 0.5, hd.y * 0.5 + 0.5);

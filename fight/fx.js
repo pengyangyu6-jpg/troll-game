@@ -1009,12 +1009,13 @@ void main(){
     this.cuts.push({ mesh, t0: this.time - life * 0.3, life, width });
     mat.uniforms.uT.value = 0.3;
   }
-  ring(pos, radius = 4, color = '#ff6f94', life = 0.45) {
+  ring(pos, radius = 4, color = '#ff6f94', life = 0.45, keepY = false) {
     const g = new THREE.RingGeometry(0.85, 1, 64);
     g.rotateX(-Math.PI / 2);
     const m = new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(2.5), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
     const mesh = new THREE.Mesh(g, m);
-    mesh.position.copy(pos).setY(0.04);
+    mesh.position.copy(pos);
+    if (!keepY) mesh.position.setY(0.04);
     this.scene.add(mesh);
     this.rings.push({ mesh, t0: this.time, life, radius });
   }
@@ -1357,10 +1358,12 @@ export const ScreenShader = {
     uGap: { value: 0 }, uShift: { value: 0 }, uTilt: { value: 0 }, uDesat: { value: 0 }, uShatter: { value: 0 }, uSeed: { value: 0 },
     // 蓄力时的空间扭曲（以 uWarpC 为中心的涟漪与向内收缩）
     uWarp: { value: 0 }, uWarpC: { value: new THREE.Vector2(0.5, 0.5) }, uRevDir: { value: 0 },
+    // 冲击波：以 uShockC 为圆心、半径 uShockR 的一圈折射往外推
+    uShock: { value: 0 }, uShockC: { value: new THREE.Vector2(0.5, 0.5) }, uShockR: { value: 0 },
   },
   vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
   fragmentShader: `uniform sampler2D tDiffuse; uniform float uAspect, uLine, uLineW, uLineY, uLineX, uAngle, uReveal, uSplit, uFlash, uAberr, uTint, uDark, uTime;
-uniform float uGap, uShift, uTilt, uDesat, uShatter, uSeed, uWarp, uRevDir; uniform vec2 uWarpC; varying vec2 vUv;
+uniform float uGap, uShift, uTilt, uDesat, uShatter, uSeed, uWarp, uRevDir, uShock, uShockR; uniform vec2 uWarpC, uShockC; varying vec2 vUv;
 vec2 hash2(vec2 p){ p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3))); return fract(sin(p) * 43758.5453); }
 // x: 到最近裂纹的距离（F2-F1），yz: 所在碎片的随机数
 vec3 vor(vec2 x){
@@ -1381,6 +1384,12 @@ void main(){
     vec2 dir = r > 1e-4 ? q / r : vec2(0.0);
     float rip = sin(r * 42.0 - uTime * 16.0) * exp(-r * 2.4);
     uv += dir * (rip * 0.010 + exp(-r * 4.0) * 0.035) * uWarp / vec2(uAspect, 1.0);
+  }
+  if (uShock > 0.0) {
+    vec2 q = (uv - uShockC) * vec2(uAspect, 1.0);
+    float r = length(q), w = r - uShockR;
+    vec2 dir = r > 1e-4 ? q / r : vec2(0.0);
+    uv -= dir * exp(-w * w * 700.0) * 0.022 * uShock / vec2(uAspect, 1.0);
   }
   vec2 p = vec2((uv.x - uLineX) * uAspect, uv.y - uLineY);
   vec2 n = vec2(-sin(uAngle), cos(uAngle));
